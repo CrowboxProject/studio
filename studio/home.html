@@ -411,6 +411,34 @@
       padding: 0 4px;
     }
 
+    .icon-editor {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .icon-editor[hidden] { display: none; }
+    .icon-preview {
+      width: 128px;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 2px solid #0d4a48;
+      background: #0b4a47;
+      flex: none;
+    }
+    .icon-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      color: #195452;
+      min-width: 0;
+    }
+    .icon-controls label { display: flex; align-items: center; gap: 6px; }
+    .icon-controls select { padding: 3px 6px; font-size: 12px; }
+    .icon-controls input[type="range"] { width: 110px; }
+
     .modal-body {
       padding: 14px;
       display: flex;
@@ -592,13 +620,34 @@
           </select>
         </div>
         <div class="form-row">
-          <label for="upload-file">Game File (.html)</label>
-          <input type="file" id="upload-file" accept=".html,.htm,text/html" required />
+          <label for="upload-file">Game File (.cbz)</label>
+          <input type="file" id="upload-file" accept=".cbz,application/json" required />
+        </div>
+        <div class="form-row">
+          <label for="upload-icon">Game Icon (optional)</label>
+          <input type="file" id="upload-icon" accept="image/png,image/jpeg,image/webp,image/gif" />
+          <div class="icon-editor" id="icon-editor" hidden>
+            <img class="icon-preview" id="icon-preview" alt="Game icon preview" />
+            <div class="icon-controls">
+              <label for="icon-width">Size
+                <select id="icon-width">
+                  <option value="320">320 px</option>
+                  <option value="640" selected>640 px</option>
+                  <option value="960">960 px</option>
+                </select>
+              </label>
+              <label for="icon-quality">Quality
+                <input type="range" id="icon-quality" min="40" max="95" value="80" />
+                <span id="icon-quality-val">80%</span>
+              </label>
+              <span id="icon-info"></span>
+            </div>
+          </div>
         </div>
         <p class="form-error" id="upload-error"></p>
         <button type="submit" class="dialog-btn primary" id="upload-submit">Upload Game</button>
         <p style="font-size: 11px; color: #195452; line-height: 1.4;">
-          Use the HTML file from Studio's Export HTML button. Files exported from Studio keep their project data, so you can load them in the Studio later.
+          Use the .cbz file from Studio's Save Project button. You can load it in the Studio and play it in the player.
         </p>
       </form>
     </div>
@@ -635,6 +684,128 @@
     const uploadFile = document.getElementById("upload-file");
     const uploadError = document.getElementById("upload-error");
     const uploadSubmit = document.getElementById("upload-submit");
+    const uploadIcon = document.getElementById("upload-icon");
+    const iconEditor = document.getElementById("icon-editor");
+    const iconPreview = document.getElementById("icon-preview");
+    const iconWidth = document.getElementById("icon-width");
+    const iconQuality = document.getElementById("icon-quality");
+    const iconQualityVal = document.getElementById("icon-quality-val");
+    const iconInfo = document.getElementById("icon-info");
+
+    const ICON_MAX_BYTES = 400 * 1024;
+    let iconSourceFile = null;
+    let iconDataUrl = "";
+    let iconTimer = null;
+
+    function dataUrlBytes(dataUrl) {
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) return 0;
+      return Math.floor(((dataUrl.length - comma - 1) * 3) / 4);
+    }
+
+    function drawIcon(file, width, quality) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          const aspect = 16 / 10;
+          const outW = width;
+          const outH = Math.round(width / aspect);
+          const canvas = document.createElement("canvas");
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#0b4a47";
+          ctx.fillRect(0, 0, outW, outH);
+          const srcAspect = img.naturalWidth / img.naturalHeight;
+          let sx = 0;
+          let sy = 0;
+          let sw = img.naturalWidth;
+          let sh = img.naturalHeight;
+          if (srcAspect > aspect) {
+            sw = sh * aspect;
+            sx = (img.naturalWidth - sw) / 2;
+          } else {
+            sh = sw / aspect;
+            sy = (img.naturalHeight - sh) / 2;
+          }
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+          const dataUrl = canvas.toDataURL("image/jpeg", quality);
+          resolve({ dataUrl, width: outW, height: outH });
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error("Could not read this image."));
+        };
+        img.src = url;
+      });
+    }
+
+    async function updateIconPreview() {
+      if (!iconSourceFile) return;
+      iconPreview.src = "";
+      iconInfo.textContent = "Processing...";
+      try {
+        let width = Number(iconWidth.value) || 640;
+        let quality = Math.min(95, Math.max(40, Number(iconQuality.value) || 80)) / 100;
+        let result = await drawIcon(iconSourceFile, width, quality);
+        while (dataUrlBytes(result.dataUrl) > ICON_MAX_BYTES && quality > 0.35) {
+          quality = Math.max(0.35, quality - 0.1);
+          result = await drawIcon(iconSourceFile, width, quality);
+        }
+        while (dataUrlBytes(result.dataUrl) > ICON_MAX_BYTES && width > 200) {
+          width = Math.round(width / 2);
+          result = await drawIcon(iconSourceFile, width, quality);
+        }
+        if (dataUrlBytes(result.dataUrl) > ICON_MAX_BYTES) {
+          iconDataUrl = "";
+          iconInfo.textContent = "Icon is still too large. Pick a smaller image.";
+          return;
+        }
+        iconDataUrl = result.dataUrl;
+        iconPreview.src = iconDataUrl;
+        const kb = Math.max(1, Math.round(dataUrlBytes(iconDataUrl) / 1024));
+        const usedQuality = Math.round(quality * 100);
+        iconInfo.textContent = result.width + " x " + result.height + " px, " + kb + " KB, quality " + usedQuality + "%";
+      } catch (err) {
+        iconDataUrl = "";
+        iconPreview.src = "";
+        iconInfo.textContent = err.message;
+      }
+    }
+
+    function resetIconEditor() {
+      iconSourceFile = null;
+      iconDataUrl = "";
+      uploadIcon.value = "";
+      iconEditor.hidden = true;
+      iconPreview.src = "";
+      iconInfo.textContent = "";
+      iconQuality.value = "80";
+      iconQualityVal.textContent = "80%";
+      iconWidth.value = "640";
+    }
+
+    uploadIcon.addEventListener("change", () => {
+      const file = uploadIcon.files && uploadIcon.files[0];
+      if (!file) {
+        resetIconEditor();
+        return;
+      }
+      iconSourceFile = file;
+      iconEditor.hidden = false;
+      updateIconPreview();
+    });
+    iconQuality.addEventListener("input", () => {
+      iconQualityVal.textContent = iconQuality.value + "%";
+    });
+    function scheduleIconUpdate() {
+      clearTimeout(iconTimer);
+      iconTimer = setTimeout(updateIconPreview, 120);
+    }
+    iconQuality.addEventListener("change", scheduleIconUpdate);
+    iconWidth.addEventListener("change", scheduleIconUpdate);
 
     let currentUser = null;
     let serverGames = [];
@@ -836,7 +1007,7 @@
       const empty = document.createElement("div");
       empty.className = "empty-state";
       const text = document.createElement("span");
-      text.textContent = "No games yet. Export a game from the Studio and upload it here.";
+      text.textContent = "No games yet. Save a project (.cbz) in the Studio and upload it here.";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = "Upload Game";
@@ -903,6 +1074,7 @@
       uploadError.textContent = "";
       uploadForm.reset();
       uploadTitleInput.value = "";
+      resetIconEditor();
       openModal(uploadModal);
       setTimeout(() => uploadTitleInput.focus(), 0);
     }
@@ -965,7 +1137,7 @@
         return;
       }
       if (!file) {
-        uploadError.textContent = "Choose an HTML game file.";
+        uploadError.textContent = "Choose a .cbz game file.";
         return;
       }
       if (file.size > 20 * 1024 * 1024) {
@@ -975,15 +1147,20 @@
       uploadSubmit.disabled = true;
       uploadSubmit.textContent = "Uploading...";
       try {
-        const html = await file.text();
+        const cbz = await file.text();
+        if (iconSourceFile && !iconDataUrl) {
+          throw new Error("Wait for the icon to finish processing, or pick another image.");
+        }
+        const payload = {
+          title,
+          description: uploadDescription.value.trim(),
+          category: uploadCategory.value,
+          cbz
+        };
+        if (iconDataUrl) payload.icon = iconDataUrl;
         const data = await api("/api/games", {
           method: "POST",
-          body: JSON.stringify({
-            title,
-            description: uploadDescription.value.trim(),
-            category: uploadCategory.value,
-            html
-          })
+          body: JSON.stringify(payload)
         });
         closeModal(uploadModal);
         showToast("Uploaded \"" + data.game.title + "\".");

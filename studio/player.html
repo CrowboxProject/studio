@@ -139,16 +139,161 @@
       display: flex;
     }
 
-    #game-frame {
-      width: 100%;
-      height: 100%;
-      border: 0;
+    #game-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
       background: #000;
-      display: block;
     }
 
-    #game-frame[hidden] {
+    #game-stage[hidden] {
       display: none;
+    }
+
+    #app {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+
+    #app canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    #hud {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+    }
+
+    #crosshair-dot {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: #ffffff;
+      mix-blend-mode: difference;
+    }
+
+    #hand-icon {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 24px;
+      height: 24px;
+      transform: translate(-50%, -50%);
+      display: none;
+      mix-blend-mode: difference;
+      filter: invert(1);
+    }
+
+    #pickup-prompt {
+      position: absolute;
+      left: calc(50% + 18px);
+      top: 50%;
+      transform: translateY(-50%);
+      display: none;
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      mix-blend-mode: difference;
+    }
+
+    #main-menu {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background-color: #1b2230;
+    }
+
+    #main-menu[hidden] {
+      display: none;
+    }
+
+    #main-menu-bg {
+      position: absolute;
+      inset: 0;
+      background-size: 100% 200%;
+      background-position: center top;
+      background-repeat: no-repeat;
+      z-index: 0;
+    }
+
+    #main-menu-body {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 28px 34px;
+      background: rgba(24, 24, 24, 0.522);
+      border-radius: 24px;
+      color: #ffffff;
+      text-align: center;
+    }
+
+    #main-menu-title {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+    }
+
+    #main-menu-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+    }
+
+    #main-menu-actions button {
+      width: 350px;
+      height: 36px;
+      padding: 0 12px;
+      background: #ffffff;
+      color: #222222;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    #main-menu-actions input {
+      box-sizing: border-box;
+      width: 350px;
+      padding: 6px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 13px;
+      font-family: 'Courier New', Courier, monospace;
+      color: #222222;
+      outline: none;
+      text-align: center;
+    }
+
+    #exp-status {
+      color: #e2e8f0;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
     }
 
     #panel {
@@ -287,15 +432,6 @@
   </header>
 
   <main id="player-main">
-    <iframe
-      id="game-frame"
-      title="Crowbox game"
-      hidden
-      allow="pointer-lock; fullscreen; gamepad; autoplay"
-      allowfullscreen
-      sandbox="allow-scripts allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads"
-    ></iframe>
-
     <section id="panel" class="open">
       <div class="panel-inner">
         <div class="panel-header">
@@ -305,107 +441,30 @@
         <div id="panel-body" class="panel-state">Loading games...</div>
       </div>
     </section>
+
+    <div id="game-stage" hidden>
+      <div id="app"></div>
+      <div id="main-menu">
+        <div id="main-menu-bg"></div>
+        <div id="main-menu-body">
+          <div id="main-menu-title"></div>
+          <div id="main-menu-actions">
+            <button type="button" id="exp-single">Singleplayer</button>
+            <input id="exp-room" type="text" inputmode="numeric" maxlength="6" placeholder="Room code" />
+            <button type="button" id="exp-join">Join</button>
+            <button type="button" id="exp-host">Host</button>
+          </div>
+          <div id="exp-status">Offline</div>
+        </div>
+      </div>
+      <div id="hud">
+        <div id="crosshair-dot"></div>
+        <img id="hand-icon" src="" alt="" />
+        <span id="pickup-prompt">E to pickup</span>
+      </div>
+    </div>
   </main>
 
-  <script>
-    const frame = document.getElementById('game-frame');
-    const panel = document.getElementById('panel');
-    const panelTitle = document.getElementById('panel-title');
-    const panelBody = document.getElementById('panel-body');
-    const headingTitle = document.getElementById('game-title');
-    const headingAuthor = document.getElementById('game-author');
-
-    function showMessage(title, text) {
-      panelTitle.textContent = title;
-      panelBody.className = 'panel-state';
-      panelBody.textContent = text;
-      panel.classList.add('open');
-      frame.hidden = true;
-    }
-
-    async function getJson(url) {
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-      if (!res.ok) throw new Error(data && data.error ? data.error : 'Request failed (' + res.status + ').');
-      return data;
-    }
-
-    function makeCard(game) {
-      const card = document.createElement('a');
-      card.className = 'game-card';
-      card.href = './player.html?game=' + encodeURIComponent(game.id);
-      card.title = game.title + ' by ' + game.author;
-
-      const img = document.createElement('img');
-      img.className = 'game-thumb';
-      img.src = game.coverUrl;
-      img.alt = '';
-      img.loading = 'lazy';
-
-      const name = document.createElement('div');
-      name.className = 'game-name';
-      name.textContent = game.title;
-
-      const by = document.createElement('div');
-      by.className = 'game-by';
-      by.textContent = 'By ' + game.author;
-
-      card.append(img, name, by);
-      return card;
-    }
-
-    async function showChooser() {
-      panel.classList.add('open');
-      frame.hidden = true;
-      panelTitle.textContent = 'Choose a game';
-      panelBody.className = 'panel-state';
-      panelBody.textContent = 'Loading games...';
-      try {
-        const data = await getJson('/api/games');
-        const games = data.games || [];
-        panelBody.className = '';
-        panelBody.innerHTML = '';
-        if (!games.length) {
-          const empty = document.createElement('div');
-          empty.className = 'panel-state';
-          empty.textContent = 'No games are on the server yet. Open the Studio and upload one.';
-          panelBody.appendChild(empty);
-          return;
-        }
-        const grid = document.createElement('div');
-        grid.className = 'games-grid';
-        games.forEach((game) => grid.appendChild(makeCard(game)));
-        panelBody.appendChild(grid);
-      } catch (err) {
-        panelBody.textContent = 'Could not load games: ' + err.message;
-      }
-    }
-
-    async function playGame(id) {
-      showMessage('Loading game...', 'Please wait.');
-      try {
-        const data = await getJson('/api/games/' + encodeURIComponent(id));
-        const game = data.game;
-        document.title = game.title + ' - Crowbox Player';
-        headingTitle.textContent = game.title;
-        headingAuthor.textContent = 'by ' + game.author;
-        panel.classList.remove('open');
-        frame.hidden = false;
-        frame.src = '/api/games/' + encodeURIComponent(game.id) + '/file';
-      } catch (err) {
-        showMessage('Game not found', err.message);
-      }
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    const selectedId = params.get('game');
-    if (selectedId) playGame(selectedId);
-    else showChooser();
-  </script>
+  <script type="module" src="./player.js"></script>
 </body>
 </html>

@@ -8,17 +8,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = path.join(__dirname, 'data');
 const GAMES_DIR = path.join(DATA_DIR, 'games');
+const ICONS_DIR = path.join(DATA_DIR, 'icons');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.PORT) || 5173;
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
-const MAX_HTML_CHARS = 15 * 1024 * 1024;
+const MAX_CBZ_CHARS = 10 * 1024 * 1024;
 const SESSION_DAYS = 30;
 const SESSION_MS = SESSION_DAYS * 24 * 60 * 60 * 1000;
 const CATEGORIES = new Set(['newest', 'featured', 'multiplayer']);
 
 fs.mkdirSync(GAMES_DIR, { recursive: true });
+fs.mkdirSync(ICONS_DIR, { recursive: true });
+const MAX_ICON_BYTES = 512 * 1024;
 
 function loadDb() {
   try {
@@ -172,7 +175,8 @@ function publicGame(game) {
     createdAt: game.createdAt,
     updatedAt: game.updatedAt,
     isNew: Date.now() - Date.parse(game.createdAt) < 7 * 24 * 60 * 60 * 1000,
-    coverUrl: `/api/games/${game.id}/cover`,
+    coverUrl: `/api/games/${game.id}/cover?v=${Date.parse(game.updatedAt) || 0}`,
+    hasIcon: Boolean(game.iconExt),
     playerUrl: `/player.html?game=${encodeURIComponent(game.id)}`
   };
 }
@@ -181,51 +185,8 @@ function makeGameId() {
   let id;
   do {
     id = `g_${crypto.randomBytes(6).toString('hex')}`;
-  } while (db.games.some((g) => g.id === id) || fs.existsSync(path.join(GAMES_DIR, `${id}.html`)));
+  } while (db.games.some((g) => g.id === id) || fs.existsSync(path.join(GAMES_DIR, `${id}.cbz`)));
   return id;
-}
-
-function extractAssignedJson(html, variableName) {
-  const marker = `const ${variableName} = `;
-  const start = html.indexOf(marker);
-  if (start < 0) return undefined;
-  const valueStart = start + marker.length;
-  let i = valueStart;
-  while (i < html.length && /\s/.test(html[i])) i++;
-  const open = html[i];
-  const close = open === '{' ? '}' : open === '[' ? ']' : null;
-  if (!close) return undefined;
-
-  let depth = 0;
-  let inString = false;
-  let quote = '';
-  let escaped = false;
-  for (; i < html.length; i++) {
-    const ch = html[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === quote) inString = false;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      inString = true;
-      quote = ch;
-      continue;
-    }
-    if (ch === open) depth++;
-    else if (ch === close) {
-      depth--;
-      if (depth === 0) {
-        try {
-          return JSON.parse(html.slice(valueStart, i + 1));
-        } catch {
-          return undefined;
-        }
-      }
-    }
-  }
-  return undefined;
 }
 
 function cleanScene(scene) {
@@ -259,13 +220,66 @@ function cleanTypeCounters(counters) {
   return out;
 }
 
-function validateHtml(html) {
-  if (typeof html !== 'string') return 'The game file is missing.';
-  if (Buffer.byteLength(html, 'utf8') > MAX_HTML_CHARS) return 'The game file is larger than 15 MB.';
-  if (!/<html[\s>]/i.test(html) || !/<script[\s>]/i.test(html)) {
-    return 'Upload a standalone HTML game exported from Crowbox Studio.';
+function parseCbz(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return { error: 'Choose a .cbz game file.' };
+  if (Buffer.byteLength(raw, 'utf8') > MAX_CBZ_CHARS) return { error: 'The game file is larger than 10 MB.' };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: 'The .cbz file is not valid JSON.' };
   }
-  return null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { error: 'The .cbz file is not a Crowbox project.' };
+  }
+  const scene = cleanScene(parsed.scene && typeof parsed.scene === 'object' ? parsed.scene : parsed);
+  if (!scene) return { error: 'The .cbz file has no valid scene.' };
+  const typeCounters = cleanTypeCounters(parsed.typeCounters);
+  const text = JSON.stringify({ format: 'cbz-project', version: 1, scene, typeCounters });
+  return { scene, typeCounters, text };
+}
+
+function readGameCbz(id) {
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(GAMES_DIR, `${id}.cbz`), 'utf8');
+  } catch {
+    return null;
+  }
+  const parsed = parseCbz(raw);
+  if (parsed.error) return null;
+  return { scene: parsed.scene, typeCounters: parsed.typeCounters };
+}
+
+function parseIconDataUrl(raw) {
+  const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(raw);
+  if (!match) return { error: 'The icon must be a PNG, JPEG or WebP image.' };
+  const kind = match[1] === 'jpg' ? 'jpeg' : match[1];
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (!buffer.length) return { error: 'The icon image is empty.' };
+  if (buffer.length > MAX_ICON_BYTES) return { error: 'The icon is too large. Use a smaller image.' };
+  const isPng = buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isJpeg = buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isWebp =
+    buffer.length > 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  if ((kind === 'png' && !isPng) || (kind === 'jpeg' && !isJpeg) || (kind === 'webp' && !isWebp)) {
+    return { error: 'The icon image file is not valid.' };
+  }
+  const ext = kind === 'jpeg' ? 'jpg' : kind;
+  const mime = kind === 'jpeg' ? 'image/jpeg' : `image/${kind}`;
+  return { buffer, ext, mime };
+}
+
+function removeIconFile(id) {
+  for (const ext of ['jpg', 'png', 'webp']) {
+    try {
+      fs.unlinkSync(path.join(ICONS_DIR, `${id}.${ext}`));
+    } catch {
+      // The icon file may not exist.
+    }
+  }
 }
 
 function normalizeGameInput(body, existing) {
@@ -275,31 +289,28 @@ function normalizeGameInput(body, existing) {
   const rawCategory = String(body.category ?? existing?.category ?? 'newest');
   const category = CATEGORIES.has(rawCategory) ? rawCategory : 'newest';
 
-  const html = typeof body.html === 'string' ? body.html : null;
-  if (!html && !existing) return { error: 'Choose an HTML game file.' };
-  if (html) {
-    const htmlError = validateHtml(html);
-    if (htmlError) return { error: htmlError };
+  const rawCbz = typeof body.cbz === 'string' ? body.cbz : null;
+  if (!rawCbz && !existing) return { error: 'Choose a .cbz game file.' };
+  let cbz = null;
+  if (rawCbz) {
+    cbz = parseCbz(rawCbz);
+    if (cbz.error) return { error: cbz.error };
   }
 
-  let scene = body.scene !== undefined ? cleanScene(body.scene) : undefined;
-  if (body.scene !== undefined && !scene) return { error: 'The project scene data is not valid.' };
-  let typeCounters = body.typeCounters !== undefined ? cleanTypeCounters(body.typeCounters) : undefined;
-
-  if (html) {
-    if (scene === undefined) scene = cleanScene(extractAssignedJson(html, 'SCENE_DATA'));
-    if (typeCounters === undefined) typeCounters = cleanTypeCounters(extractAssignedJson(html, 'TYPE_COUNTERS'));
+  let icon = null;
+  let removeIcon = false;
+  if (Object.prototype.hasOwnProperty.call(body, 'icon')) {
+    if (body.icon === null || body.icon === '') {
+      removeIcon = true;
+    } else if (typeof body.icon === 'string') {
+      icon = parseIconDataUrl(body.icon);
+      if (icon.error) return { error: icon.error };
+    } else {
+      return { error: 'The icon must be a PNG, JPEG or WebP image.' };
+    }
   }
 
-  return {
-    title,
-    description,
-    category,
-    html,
-    scene: scene === undefined ? existing?.scene ?? null : scene,
-    typeCounters:
-      typeCounters === undefined ? existing?.typeCounters ?? {} : typeCounters
-  };
+  return { title, description, category, cbz, icon, removeIcon };
 }
 
 function makeCoverSvg(game) {
@@ -338,7 +349,7 @@ function makeCoverSvg(game) {
 
 function contentDisposition(title) {
   const safe = String(title).replace(/[^a-zA-Z0-9 _-]+/g, '_').trim().slice(0, 60) || 'game';
-  return `inline; filename="${safe}.html"`;
+  return `inline; filename="${safe}.cbz"`;
 }
 
 const MIME = {
@@ -364,7 +375,8 @@ const STATIC_ALIASES = {
   '/home.html': 'studio/home.html',
   '/studio/index.html': 'dist/studio/index.html',
   '/index.html': 'dist/studio/index.html',
-  '/player.html': 'studio/player.html'
+  '/studio/player.html': 'dist/studio/player.html',
+  '/player.html': 'dist/studio/player.html'
 };
 
 function serveStatic(req, res, pathname) {
@@ -379,7 +391,8 @@ function serveStatic(req, res, pathname) {
     relNorm.startsWith('studio/') ||
     relNorm.startsWith('engine/') ||
     relNorm.startsWith('asset/') ||
-    relNorm === 'dist/studio/index.html';
+    relNorm === 'dist/studio/index.html' ||
+    relNorm === 'dist/studio/player.html';
   if (!allowed) return false;
 
   let stat;
@@ -496,7 +509,7 @@ async function handleApi(req, res, pathname) {
     const games = db.games
       .filter((g) => g.authorId === user.id)
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-      .map((g) => ({ ...publicGame(g), hasProject: Boolean(g.scene) }));
+      .map((g) => ({ ...publicGame(g), hasProject: fs.existsSync(path.join(GAMES_DIR, `${g.id}.cbz`)) }));
     sendJson(res, 200, { games });
     return true;
   }
@@ -514,7 +527,7 @@ async function handleApi(req, res, pathname) {
       return true;
     }
     const id = makeGameId();
-    fs.writeFileSync(path.join(GAMES_DIR, `${id}.html`), input.html, 'utf8');
+    fs.writeFileSync(path.join(GAMES_DIR, `${id}.cbz`), input.cbz.text, 'utf8');
     const now = new Date().toISOString();
     const game = {
       id,
@@ -523,11 +536,13 @@ async function handleApi(req, res, pathname) {
       category: input.category,
       authorId: user.id,
       authorName: user.username,
-      scene: input.scene,
-      typeCounters: input.typeCounters,
       createdAt: now,
       updatedAt: now
     };
+    if (input.icon) {
+      fs.writeFileSync(path.join(ICONS_DIR, `${id}.${input.icon.ext}`), input.icon.buffer);
+      game.iconExt = input.icon.ext;
+    }
     db.games.push(game);
     saveDb();
     sendJson(res, 201, { game: publicGame(game) });
@@ -543,7 +558,7 @@ async function handleApi(req, res, pathname) {
       sendError(res, 404, 'Game not found.');
       return true;
     }
-    const filePath = path.join(GAMES_DIR, `${id}.html`);
+    const filePath = path.join(GAMES_DIR, `${id}.cbz`);
 
     if (action === 'file' && method === 'GET') {
       let stat;
@@ -554,10 +569,9 @@ async function handleApi(req, res, pathname) {
         return true;
       }
       res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': stat.size,
         'Content-Disposition': contentDisposition(game.title),
-        'Content-Security-Policy': 'sandbox allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads',
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff'
       });
@@ -567,6 +581,28 @@ async function handleApi(req, res, pathname) {
     }
 
     if (action === 'cover' && method === 'GET') {
+      if (game.iconExt) {
+        const iconPath = path.join(ICONS_DIR, `${id}.${game.iconExt}`);
+        let iconStat = null;
+        try {
+          iconStat = fs.statSync(iconPath);
+        } catch {
+          iconStat = null;
+        }
+        if (iconStat && iconStat.isFile()) {
+          const iconMime =
+            game.iconExt === 'jpg' ? 'image/jpeg' : game.iconExt === 'png' ? 'image/png' : 'image/webp';
+          res.writeHead(200, {
+            'Content-Type': iconMime,
+            'Content-Length': iconStat.size,
+            'Cache-Control': 'no-cache',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          if (method === 'HEAD') res.end();
+          else fs.createReadStream(iconPath).pipe(res);
+          return true;
+        }
+      }
       const svg = makeCoverSvg(game);
       res.writeHead(200, {
         'Content-Type': 'image/svg+xml; charset=utf-8',
@@ -592,14 +628,15 @@ async function handleApi(req, res, pathname) {
         sendError(res, 403, 'You can only load your own games.');
         return true;
       }
-      if (!game.scene) {
-        sendError(res, 400, 'This game has no project data. Upload a file exported from Crowbox Studio.');
+      const project = readGameCbz(game.id);
+      if (!project) {
+        sendError(res, 400, 'This game has no valid .cbz project file.');
         return true;
       }
       sendJson(res, 200, {
         game: publicGame(game),
-        scene: game.scene,
-        typeCounters: game.typeCounters || {}
+        scene: project.scene,
+        typeCounters: project.typeCounters
       });
       return true;
     }
@@ -620,12 +657,18 @@ async function handleApi(req, res, pathname) {
         sendError(res, 400, input.error);
         return true;
       }
-      if (input.html) fs.writeFileSync(filePath, input.html, 'utf8');
+      if (input.cbz) fs.writeFileSync(filePath, input.cbz.text, 'utf8');
+      if (input.icon) {
+        removeIconFile(id);
+        fs.writeFileSync(path.join(ICONS_DIR, `${id}.${input.icon.ext}`), input.icon.buffer);
+        game.iconExt = input.icon.ext;
+      } else if (input.removeIcon) {
+        removeIconFile(id);
+        delete game.iconExt;
+      }
       game.title = input.title;
       game.description = input.description;
       game.category = input.category;
-      game.scene = input.scene;
-      game.typeCounters = input.typeCounters;
       game.updatedAt = new Date().toISOString();
       saveDb();
       sendJson(res, 200, { game: publicGame(game) });
@@ -649,6 +692,7 @@ async function handleApi(req, res, pathname) {
       } catch {
         // The file may already be gone.
       }
+      removeIconFile(id);
       sendJson(res, 200, { ok: true });
       return true;
     }

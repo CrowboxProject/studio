@@ -1746,6 +1746,90 @@ function renderMyGamesMessage(text) {
   myGamesListEl.appendChild(span);
 }
 
+function readFileAsDataUrlIcon(file, width, quality) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const aspect = 16 / 10;
+      const outW = width;
+      const outH = Math.round(width / aspect);
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#0b4a47';
+      ctx.fillRect(0, 0, outW, outH);
+      const srcAspect = img.naturalWidth / img.naturalHeight;
+      let sx = 0;
+      let sy = 0;
+      let sw = img.naturalWidth;
+      let sh = img.naturalHeight;
+      if (srcAspect > aspect) {
+        sw = sh * aspect;
+        sx = (img.naturalWidth - sw) / 2;
+      } else {
+        sh = sw / aspect;
+        sy = (img.naturalHeight - sh) / 2;
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+      resolve(canvas.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not read this image.'));
+    };
+    img.src = url;
+  });
+}
+
+function dataUrlSize(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return 0;
+  return Math.floor(((dataUrl.length - comma - 1) * 3) / 4);
+}
+
+async function resizeAndCompressIcon(file) {
+  const maxBytes = 400 * 1024;
+  let width = 640;
+  let quality = 0.8;
+  let dataUrl = await readFileAsDataUrlIcon(file, width, quality);
+  while (dataUrlSize(dataUrl) > maxBytes && quality > 0.35) {
+    quality = Math.max(0.35, quality - 0.1);
+    dataUrl = await readFileAsDataUrlIcon(file, width, quality);
+  }
+  while (dataUrlSize(dataUrl) > maxBytes && width > 200) {
+    width = Math.round(width / 2);
+    dataUrl = await readFileAsDataUrlIcon(file, width, quality);
+  }
+  if (dataUrlSize(dataUrl) > maxBytes) throw new Error('The icon image is too large.');
+  return dataUrl;
+}
+
+function chooseGameIcon(game) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  input.addEventListener('change', async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    studioAuthStatus.textContent = `Updating icon for "${game.title}"...`;
+    try {
+      const icon = await resizeAndCompressIcon(file);
+      await apiRequest(`/api/games/${encodeURIComponent(game.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ icon })
+      });
+      studioAuthStatus.textContent = `Icon updated for "${game.title}"`;
+      await loadMyGames();
+    } catch (err) {
+      studioAuthStatus.textContent = 'Icon update failed: ' + err.message;
+    }
+  });
+  input.click();
+}
+
 function renderMyGames() {
   myGamesListEl.innerHTML = '';
   if (!myGames.length) {
@@ -1758,6 +1842,13 @@ function renderMyGames() {
     const name = document.createElement('span');
     name.textContent = game.title;
     name.title = game.hasProject ? game.title : `${game.title} (no project data)`;
+    const iconBtn = document.createElement('button');
+    iconBtn.type = 'button';
+    iconBtn.textContent = 'Icon';
+    iconBtn.title = 'Choose and resize a game icon';
+    iconBtn.addEventListener('click', () => {
+      chooseGameIcon(game);
+    });
     const loadBtn = document.createElement('button');
     loadBtn.type = 'button';
     loadBtn.textContent = 'Load';
@@ -1766,7 +1857,7 @@ function renderMyGames() {
     loadBtn.addEventListener('click', () => {
       loadServerGame(game.id);
     });
-    row.append(name, loadBtn);
+    row.append(name, iconBtn, loadBtn);
     myGamesListEl.appendChild(row);
   });
 }
@@ -1841,14 +1932,17 @@ async function publishGameToServer() {
   btnPublishGame.textContent = 'Uploading...';
   studioAuthStatus.textContent = updating ? 'Saving game...' : 'Uploading game...';
   try {
-    const html = await buildStandaloneHtml();
+    const cbz = JSON.stringify({
+      format: 'cbz-project',
+      version: 1,
+      scene: serializeSceneData(),
+      typeCounters: { ...typeCounters }
+    });
     const payload = {
       title: getGameName(),
       description: '',
       category: 'newest',
-      html,
-      scene: serializeSceneData(),
-      typeCounters: { ...typeCounters }
+      cbz
     };
     const data = updating
       ? await apiRequest(`/api/games/${encodeURIComponent(loadedGameId)}`, {

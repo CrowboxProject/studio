@@ -147,6 +147,37 @@ function createDotsTexture(anisotropy) {
   return tex;
 }
 
+function enableWorldTiling(mat) {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvCbWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvCbWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;\nuniform mat3 mapTransform;'
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec3 cbN = abs(normalize(vCbWorldNormal));
+  vec3 cbW = pow(cbN, vec3(6.0));
+  cbW /= max(cbW.x + cbW.y + cbW.z, 1e-5);
+  vec4 cbX = texture2D(map, (mapTransform * vec3(vCbWorldPos.zy, 1.0)).xy);
+  vec4 cbY = texture2D(map, (mapTransform * vec3(vCbWorldPos.xz, 1.0)).xy);
+  vec4 cbZ = texture2D(map, (mapTransform * vec3(vCbWorldPos.xy, 1.0)).xy);
+  diffuseColor *= cbX * cbW.x + cbY * cbW.y + cbZ * cbW.z;
+#endif`
+      );
+  };
+}
+
 function createBarrierTexture(anisotropy) {
   const size = 256;
   const canvas = document.createElement('canvas');
@@ -652,14 +683,17 @@ export class GameEngine {
       const base = this.materialTextures?.[materialName];
       if (base) {
         const tex = base.clone();
-        const tile = materialName === 'dots' ? STUD_SPACING : 1;
-        const sx = Math.max(Math.abs(obj.scale.x), Math.abs(obj.scale.z));
-        const sy = Math.max(Math.abs(obj.scale.y), 0.001);
-        tex.repeat.set(
-          Math.max(1, Math.round(sx / tile)),
-          Math.max(1, Math.round(sy / tile))
-        );
+        // World-space tiling: one tile per 1 unit for bricks and grass,
+        // one tile per stud spacing for dots. The shader maps by world
+        // position, so scale and object position always tile correctly.
+        const density = materialName === 'dots' ? 1 / STUD_SPACING : 1;
+        tex.repeat.set(density, density);
+        tex.offset.set(0, 0);
         tex.needsUpdate = true;
+        if (!mat.userData.cbWorldTiling) {
+          mat.userData.cbWorldTiling = true;
+          enableWorldTiling(mat);
+        }
         mat.map = tex;
         obj.userData._generatedMap = tex;
       } else {
