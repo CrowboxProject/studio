@@ -1,0 +1,17 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "vite build && node server/server.js"
+  },
+  "dependencies": {
+    "cannon-es": "^0.20.0",
+    "three": "^0.170.0",
+    "vite-plugin-singlefile": "^2.3.4"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

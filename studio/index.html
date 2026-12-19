@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crowbox</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.170.0",
+        "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/",
+        "three/examples/jsm/": "https://esm.sh/three@0.170.0/examples/jsm/",
+        "cannon-es": "https://esm.sh/cannon-es@0.20.0"
+      }
+    }
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 13px;
+      color: #222;
+      background: #e5e5e5;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* New Navbar (same style as Home and Player) */
+    #titlebar {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      background: linear-gradient(180deg, #98ffff 0%, #39e5e5 48%, #19827d 100%);
+      border-bottom: 2px solid #19827d;
+      gap: 6px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+      user-select: none;
+    }
+
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      margin-right: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .brand-fallback {
+      font-family: "Arial Black", Impact, sans-serif;
+      font-size: 20px;
+      font-weight: 900;
+      color: #000;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+
+    .titlebar-nav {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .titlebar-btn {
+      background: linear-gradient(180deg, #e1fcfc 0%, #b0e0e0 100%);
+      color: #062424;
+      border: none;
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    #titlebar .titlebar-btn:hover:not(:disabled) {
+      background: linear-gradient(180deg, #b0e0e0 0%, #e1fcfc 100%);
+      color: #000;
+    }
+
+    .titlebar-btn.active {
+      background: #19827d;
+      color: #ffffff;
+    }
+
+    #titlebar .titlebar-btn.active:hover:not(:disabled) {
+      background: #0e5754;
+      color: #ffffff;
+    }
+
+    .user-badge {
+      color: #062424;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 220px;
+    }
+
+    /* Main Workspace Container */
+    #editor-workspace {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #left-pane, #right-pane {
+      width: 245px;
+      background: #f2f2f2;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+
+    #left-pane {
+      border-right: 2px solid #888;
+    }
+
+    #right-pane {
+      border-left: 2px solid #888;
+    }
+
+    .pane-header {
+      padding: 10px 12px;
+      font-weight: 600;
+      border-bottom: 2px solid #888;
+      background: #e8e8e8;
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+    }
+
+    .pane-content {
+      padding: 10px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    #center-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      background: #f2f2f2;
+      border-bottom: 2px solid #888;
+      flex-wrap: wrap;
+    }
+
+    #bottom-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      background: #f2f2f2;
+      border-top: 2px solid #888;
+      flex-wrap: wrap;
+    }
+
+    #viewport {
+      flex: 1;
+      position: relative;
+      background: #d9d9d9;
+      overflow: hidden;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    button {
+      background: #ffffff;
+      color: #222222;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: none;
+      outline: none;
+    }
+
+    button:hover:not(:disabled) {
+      background: #e6e6e6;
+      color: #111111;
+    }
+
+    button:active:not(:disabled) {
+      background: #d4d4d4;
+      color: #111111;
+    }
+
+    button.active,
+    button.active:hover:not(:disabled),
+    button.active:active:not(:disabled) {
+      background: #333333;
+      color: #ffffff;
+      border-color: #222222;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .spacer {
+      flex: 1;
+    }
+
+    .snap-indicator {
+      font-size: 12px;
+      font-weight: 600;
+      color: #444;
+      padding: 0 4px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: #444;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+      letter-spacing: 0.4px;
+    }
+
+    #spawner-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-bottom: 14px;
+    }
+
+    #spawner-list button {
+      text-align: left;
+      width: 100%;
+    }
+
+    #scene-tree {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tree-item {
+      padding: 6px 8px;
+      background: #ffffff;
+      color: #222222;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+    }
+
+    .tree-item:hover {
+      background: #e6e6e6;
+      color: #111111;
+    }
+
+    .tree-item.selected,
+    .tree-item.selected:hover {
+      background: #333333;
+      color: #ffffff;
+      border-color: #222222;
+    }
+
+    .tree-item.tree-child {
+      margin-left: 14px;
+      font-size: 11px;
+    }
+
+    .attach-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 12px;
+    }
+
+    .attach-row span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .attach-row button {
+      padding: 2px 6px;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    #btn-attach-object {
+      width: 100%;
+    }
+
+    .prop-group {
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .prop-group label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #444;
+      text-transform: uppercase;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+
+    .checkbox-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+      accent-color: #333333;
+    }
+
+    .vec3-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+
+    .vec2-row {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 4px;
+    }
+
+    .vec3-row div,
+    .vec2-row div {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .vec3-row span,
+    .vec2-row span {
+      font-size: 10px;
+      color: #666;
+      font-weight: 600;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    textarea {
+      width: 100%;
+      padding: 4px 6px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 12px;
+      color: #222;
+      outline: none;
+      font-family: inherit;
+    }
+
+    input.main-menu-room,
+    input#room-code-input {
+      box-sizing: border-box;
+      width: 350px;
+      font-size: 13px;
+      font-family: 'Courier New', Courier, monospace;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 54px;
+    }
+
+    input[type="color"] {
+      width: 100%;
+      height: 30px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      cursor: pointer;
+      padding: 2px;
+    }
+
+    select {
+      width: 100%;
+      padding: 4px 6px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 12px;
+      color: #222;
+      outline: none;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: #333333;
+      cursor: pointer;
+    }
+
+    #prop-shininess-value {
+      float: right;
+      font-weight: 600;
+      color: #666;
+    }
+
+    .empty-state {
+      color: #666;
+      font-size: 12px;
+    }
+
+    .divider {
+      width: 2px;
+      height: 22px;
+      background: #bbb;
+      margin: 0 2px;
+    }
+
+    .bp-controls {
+      background: #e8e8e8;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      padding: 8px;
+      margin-bottom: 14px;
+    }
+
+    .server-panel {
+      background: #e8e8e8;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      padding: 8px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .server-panel > button {
+      width: 100%;
+    }
+
+    .my-games-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .server-empty {
+      font-size: 11px;
+      color: #666;
+      line-height: 1.4;
+    }
+
+    .my-game-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      background: #ffffff;
+      border: 2px solid #888888;
+      border-radius: 5px;
+      font-size: 12px;
+    }
+
+    .my-game-row span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .my-game-row button {
+      padding: 2px 6px;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      background: rgba(0, 0, 0, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 360px;
+      background: #f2f2f2;
+      border: 2px solid #888888;
+      border-radius: 6px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: #e8e8e8;
+      border-bottom: 2px solid #888888;
+    }
+
+    .modal-header h3 {
+      font-size: 14px;
+      font-weight: 700;
+      color: #222222;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .modal-close {
+      background: transparent;
+      border: none;
+      padding: 0 4px;
+      font-size: 20px;
+      line-height: 1;
+      color: #333333;
+      cursor: pointer;
+    }
+
+    .modal-close:hover:not(:disabled) {
+      background: transparent;
+      color: #000000;
+    }
+
+    .modal-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .form-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .form-row label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #444444;
+      text-transform: uppercase;
+    }
+
+    .form-error {
+      min-height: 16px;
+      color: #b3261e;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .dialog-btn {
+      width: 100%;
+    }
+
+    .dialog-btn.primary {
+      background: #333333;
+      color: #ffffff;
+      border-color: #222222;
+    }
+
+    .dialog-btn.primary:hover:not(:disabled) {
+      background: #444444;
+    }
+
+    .dialog-link {
+      background: transparent;
+      border: none;
+      color: #444444;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: underline;
+      padding: 2px;
+    }
+
+    .dialog-link:hover:not(:disabled) {
+      background: transparent;
+      color: #000000;
+    }
+
+    .main-menu {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background-color: #1b2230;
+    }
+
+    .main-menu.open {
+      display: flex;
+    }
+
+    .main-menu-bg {
+      position: absolute;
+      inset: 0;
+      background-size: 100% 200%;
+      background-position: center top;
+      background-repeat: no-repeat;
+      z-index: 0;
+    }
+
+    .main-menu-body {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 28px 34px;
+      background: rgba(24, 24, 24, 0.522);
+      border-radius: 24px;
+      color: #ffffff;
+      text-align: center;
+    }
+
+    .main-menu-title {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+    }
+
+    .main-menu-actions {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .main-menu-actions button {
+      width: 350px;
+      height: 36px;
+      padding: 0 12px;
+      font-size: 13px;
+    }
+
+    .main-menu-join-row {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+      justify-content: center;
+      margin-top: 16px;
+    }
+
+    .main-menu-room {
+      width: 150px;
+      height: 36px;
+      text-align: center;
+      letter-spacing: 2px;
+      font-size: 13px;
+    }
+
+    #playtest-hud {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+    }
+
+    #crosshair-dot {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      background: #ffffff;
+      mix-blend-mode: difference;
+    }
+
+    #hand-icon {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 24px;
+      height: 24px;
+      transform: translate(-50%, -50%);
+      display: none;
+      mix-blend-mode: difference;
+      filter: invert(1);
+    }
+
+    #pickup-prompt {
+      position: absolute;
+      left: calc(50% + 18px);
+      top: 50%;
+      transform: translateY(-50%);
+      display: none;
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      mix-blend-mode: difference;
+    }
+  </style>
+</head>
+<body>
+  <header id="titlebar">
+    <a href="./home.html" class="brand-link" aria-label="Crowbox Home">
+      <span class="brand-fallback">CROWBOX</span>
+    </a>
+    <nav class="titlebar-nav">
+      <a href="./home.html" class="titlebar-btn">Home</a>
+      <a href="./index.html" class="titlebar-btn active">Studio</a>
+      <button type="button" class="titlebar-btn" id="btn-publish-game" disabled>Upload</button>
+    </nav>
+    <div class="spacer"></div>
+    <span id="studio-auth-status" class="user-badge">Not logged in</span>
+    <nav class="titlebar-nav">
+      <button type="button" class="titlebar-btn" id="btn-login">Login</button>
+      <button type="button" class="titlebar-btn" id="btn-register">Register</button>
+    </nav>
+  </header>
+
+  <div id="editor-workspace">
+    <div id="left-pane">
+      <div class="pane-header">Scene Tree</div>
+      <div class="pane-content">
+        <div class="section-label">Project</div>
+        <div style="display: flex; gap: 5px; margin-bottom: 14px;">
+          <button type="button" id="btn-save-project" style="flex: 1;">Save Project</button>
+          <button type="button" id="btn-load-project" style="flex: 1;">Load Project</button>
+          <input type="file" id="project-file-input" accept=".cbz,application/json" style="display: none;" />
+        </div>
+        <div class="section-label">Game & Baseplate</div>
+        <div class="bp-controls">
+          <div class="prop-group" style="margin-bottom: 8px;">
+            <label for="game-name-input">Game Name</label>
+            <input type="text" id="game-name-input" value="My Game" />
+          </div>
+          <label class="checkbox-row" style="margin-bottom: 6px;">
+            <input type="checkbox" id="bp-enabled" checked />
+            <span>Enabled</span>
+          </label>
+          <div class="vec2-row">
+            <div><span>Width (X)</span><input type="number" id="bp-width" min="1" step="1" value="20" /></div>
+            <div><span>Depth (Z)</span><input type="number" id="bp-depth" min="1" step="1" value="20" /></div>
+          </div>
+        </div>
+
+        <div class="section-label">My Games</div>
+        <div class="server-panel">
+          <button type="button" id="btn-my-games" disabled>Refresh My Games</button>
+          <div id="my-games-list" class="my-games-list">
+            <span class="server-empty">Login or add a user to upload and load your games.</span>
+          </div>
+        </div>
+
+        <div class="section-label">Add Objects</div>
+        <div id="spawner-list">
+          <button data-spawn="box">+ Box</button>
+          <button data-spawn="cylinder">+ Cylinder</button>
+          <button data-spawn="sphere">+ Sphere</button>
+          <button data-spawn="slope">+ Slope (Right Triangle)</button>
+          <button data-spawn="triangle">+ Triangle (Equilateral)</button>
+          <button data-spawn="sign">+ Sign</button>
+          <button data-spawn="barrier">+ Barrier</button>
+          <button data-spawn="light">+ Light</button>
+        </div>
+        <div class="section-label">Objects</div>
+        <ul id="scene-tree"></ul>
+      </div>
+    </div>
+
+    <div id="center-pane">
+      <div id="toolbar">
+        <button id="btn-mode-translate" class="active">Move (W)</button>
+        <button id="btn-mode-rotate">Rotate (E)</button>
+        <button id="btn-mode-scale">Scale (R)</button>
+        <div class="divider"></div>
+        <button id="btn-undo" disabled>Undo</button>
+        <button id="btn-redo" disabled>Redo</button>
+        <button id="btn-copy" disabled>Copy</button>
+        <button id="btn-paste" disabled>Paste</button>
+        <button id="btn-delete">Delete</button>
+        <div class="divider"></div>
+        <button id="btn-export-html">Export HTML</button>
+        <div class="spacer"></div>
+        <span id="snap-status" class="snap-indicator">Snap: ON (0.25, Hold Shift for free)</span>
+      </div>
+      <div id="viewport">
+        <div id="playtest-menu" class="main-menu">
+          <div id="playtest-menu-bg" class="main-menu-bg"></div>
+          <div class="main-menu-body">
+            <div id="playtest-menu-title" class="main-menu-title">Game</div>
+            <div class="main-menu-actions">
+              <button id="menu-singleplayer">Singleplayer</button>
+              <div class="main-menu-join-row">
+                <input
+                  id="menu-room-code"
+                  class="main-menu-room"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="6"
+                  placeholder="Room code"
+                />
+              </div>
+              <button id="menu-join">Join</button>
+              <button id="menu-host">Host</button>
+            </div>
+            <div id="menu-status" class="snap-indicator" style="color: #e2e8f0;">Offline</div>
+          </div>
+        </div>
+        <div id="playtest-hud">
+          <div id="crosshair-dot"></div>
+          <img id="hand-icon" src="../asset/hand.svg" alt="" />
+          <span id="pickup-prompt">E to pickup</span>
+        </div>
+      </div>
+      <div id="bottom-toolbar">
+        <button id="btn-playtest">Playtest</button>
+        <div class="divider"></div>
+        <input
+          type="text"
+          id="room-code-input"
+          inputmode="numeric"
+          maxlength="6"
+          placeholder="Room code"
+        />
+        <button id="btn-host-room">Host Room</button>
+        <button id="btn-join-room">Join Room</button>
+        <button id="btn-leave-room" disabled>Leave</button>
+        <div class="spacer"></div>
+        <span id="mp-status" class="snap-indicator">Offline</span>
+      </div>
+    </div>
+
+    <div id="right-pane">
+      <div class="pane-header">Properties</div>
+      <div class="pane-content" id="properties-panel">
+        <div class="empty-state">Select an object to edit its properties.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="auth-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="modal-header">
+        <h3 id="auth-title">Login</h3>
+        <button type="button" class="modal-close" id="auth-close" aria-label="Close">&times;</button>
+      </div>
+      <form class="modal-body" id="auth-form">
+        <div class="form-row">
+          <label for="auth-username">Username</label>
+          <input type="text" id="auth-username" autocomplete="username" maxlength="24" required />
+        </div>
+        <div class="form-row">
+          <label for="auth-password">Password</label>
+          <input type="password" id="auth-password" autocomplete="current-password" maxlength="200" required />
+        </div>
+        <p class="form-error" id="auth-error"></p>
+        <button type="submit" class="dialog-btn primary" id="auth-submit">Login</button>
+        <button type="button" class="dialog-link" id="auth-switch">Need an account? Register</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

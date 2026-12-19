@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crowbox - Player</title>
+  <style>
+    @font-face {
+      font-family: 'Xdef';
+      src: url('/tfont2.ttf') format('truetype');
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+    }
+
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 13px;
+      color: #111;
+      background-color: #f9f9f9;
+      background-image:
+        linear-gradient(to right, #ebebeb 1px, transparent 1px),
+        linear-gradient(to bottom, #ebebeb 1px, transparent 1px);
+      background-size: 40px 40px;
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #titlebar {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: 44px;
+      padding: 0 12px;
+      background: linear-gradient(180deg, #98ffff 0%, #39e5e5 48%, #19827d 100%);
+      border-bottom: 2px solid #19827d;
+      gap: 6px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+      user-select: none;
+    }
+
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      margin-right: 6px;
+      flex-shrink: 0;
+    }
+
+    .brand-fallback {
+      font-family: "Arial Black", Impact, sans-serif;
+      font-size: 20px;
+      font-weight: 900;
+      color: #000;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+    }
+
+    .titlebar-nav {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .titlebar-btn {
+      background: linear-gradient(180deg, #e1fcfc 0%, #b0e0e0 100%);
+      color: #062424;
+      border: none;
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .titlebar-btn:hover {
+      background: linear-gradient(180deg, #b0e0e0 0%, #e1fcfc 100%);
+      color: #000;
+    }
+
+    .titlebar-btn.active {
+      background: #19827d;
+      color: #ffffff;
+    }
+
+    .spacer {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    #game-heading {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      min-width: 0;
+      margin-right: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+
+    #game-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: #062424;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+    }
+
+    #game-author {
+      font-size: 12px;
+      font-weight: 600;
+      color: #0b4a47;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 180px;
+    }
+
+    #player-main {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+
+    #game-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #000;
+      display: block;
+    }
+
+    #game-frame[hidden] {
+      display: none;
+    }
+
+    #panel {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 20px;
+      display: none;
+    }
+
+    #panel.open {
+      display: block;
+    }
+
+    .panel-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 2px solid #19827d;
+      margin-bottom: 16px;
+      padding-bottom: 6px;
+    }
+
+    .panel-header h1 {
+      color: #19827d;
+      font-size: 20px;
+      font-weight: 800;
+    }
+
+    .panel-link {
+      background: linear-gradient(180deg, #e1fcfc 0%, #b0e0e0 100%);
+      color: #062424;
+      border: 1px solid #19827d;
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .panel-link:hover {
+      background: linear-gradient(180deg, #b0e0e0 0%, #e1fcfc 100%);
+    }
+
+    .panel-state {
+      color: #195452;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 18px 0;
+    }
+
+    .games-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 14px;
+    }
+
+    .game-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      border: 1px solid #19827d;
+      border-radius: 5px;
+      padding: 10px;
+      background: linear-gradient(180deg, #e1fcfc 0%, #b0e0e0 100%);
+      color: #000;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .game-card:hover {
+      background: linear-gradient(180deg, #b0e0e0 0%, #e1fcfc 100%);
+    }
+
+    .game-thumb {
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      border: 1px solid #19827d;
+      border-radius: 5px;
+      background: #ffffff;
+      display: block;
+    }
+
+    .game-name {
+      margin-top: 8px;
+      width: 100%;
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .game-by {
+      width: 100%;
+      font-size: 11px;
+      font-weight: 600;
+      color: #195452;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    @media (max-width: 640px) {
+      #game-title {
+        max-width: 150px;
+      }
+      #game-author {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header id="titlebar">
+    <a href="./home.html" class="brand-link" aria-label="Crowbox Home">
+      <span class="brand-fallback">CROWBOX</span>
+    </a>
+    <nav class="titlebar-nav">
+      <a href="./home.html" class="titlebar-btn">Home</a>
+      <a href="./index.html" class="titlebar-btn">Studio</a>
+    </nav>
+    <div class="spacer"></div>
+    <div id="game-heading">
+      <span id="game-title">Player</span>
+      <span id="game-author"></span>
+    </div>
+  </header>
+
+  <main id="player-main">
+    <iframe
+      id="game-frame"
+      title="Crowbox game"
+      hidden
+      allow="pointer-lock; fullscreen; gamepad; autoplay"
+      allowfullscreen
+      sandbox="allow-scripts allow-pointer-lock allow-forms allow-modals allow-popups allow-downloads"
+    ></iframe>
+
+    <section id="panel" class="open">
+      <div class="panel-inner">
+        <div class="panel-header">
+          <h1 id="panel-title">Choose a game</h1>
+          <a href="./home.html" class="panel-link">Home</a>
+        </div>
+        <div id="panel-body" class="panel-state">Loading games...</div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const frame = document.getElementById('game-frame');
+    const panel = document.getElementById('panel');
+    const panelTitle = document.getElementById('panel-title');
+    const panelBody = document.getElementById('panel-body');
+    const headingTitle = document.getElementById('game-title');
+    const headingAuthor = document.getElementById('game-author');
+
+    function showMessage(title, text) {
+      panelTitle.textContent = title;
+      panelBody.className = 'panel-state';
+      panelBody.textContent = text;
+      panel.classList.add('open');
+      frame.hidden = true;
+    }
+
+    async function getJson(url) {
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {
+        data = null;
+      }
+      if (!res.ok) throw new Error(data && data.error ? data.error : 'Request failed (' + res.status + ').');
+      return data;
+    }
+
+    function makeCard(game) {
+      const card = document.createElement('a');
+      card.className = 'game-card';
+      card.href = './player.html?game=' + encodeURIComponent(game.id);
+      card.title = game.title + ' by ' + game.author;
+
+      const img = document.createElement('img');
+      img.className = 'game-thumb';
+      img.src = game.coverUrl;
+      img.alt = '';
+      img.loading = 'lazy';
+
+      const name = document.createElement('div');
+      name.className = 'game-name';
+      name.textContent = game.title;
+
+      const by = document.createElement('div');
+      by.className = 'game-by';
+      by.textContent = 'By ' + game.author;
+
+      card.append(img, name, by);
+      return card;
+    }
+
+    async function showChooser() {
+      panel.classList.add('open');
+      frame.hidden = true;
+      panelTitle.textContent = 'Choose a game';
+      panelBody.className = 'panel-state';
+      panelBody.textContent = 'Loading games...';
+      try {
+        const data = await getJson('/api/games');
+        const games = data.games || [];
+        panelBody.className = '';
+        panelBody.innerHTML = '';
+        if (!games.length) {
+          const empty = document.createElement('div');
+          empty.className = 'panel-state';
+          empty.textContent = 'No games are on the server yet. Open the Studio and upload one.';
+          panelBody.appendChild(empty);
+          return;
+        }
+        const grid = document.createElement('div');
+        grid.className = 'games-grid';
+        games.forEach((game) => grid.appendChild(makeCard(game)));
+        panelBody.appendChild(grid);
+      } catch (err) {
+        panelBody.textContent = 'Could not load games: ' + err.message;
+      }
+    }
+
+    async function playGame(id) {
+      showMessage('Loading game...', 'Please wait.');
+      try {
+        const data = await getJson('/api/games/' + encodeURIComponent(id));
+        const game = data.game;
+        document.title = game.title + ' - Crowbox Player';
+        headingTitle.textContent = game.title;
+        headingAuthor.textContent = 'by ' + game.author;
+        panel.classList.remove('open');
+        frame.hidden = false;
+        frame.src = '/api/games/' + encodeURIComponent(game.id) + '/file';
+      } catch (err) {
+        showMessage('Game not found', err.message);
+      }
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const selectedId = params.get('game');
+    if (selectedId) playGame(selectedId);
+    else showChooser();
+  </script>
+</body>
+</html>
