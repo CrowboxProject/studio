@@ -210,6 +210,25 @@
       mix-blend-mode: difference;
     }
 
+    #say-bubble {
+      position: absolute;
+      left: 50%;
+      bottom: 14%;
+      transform: translateX(-50%);
+      display: none;
+      max-width: 72%;
+      padding: 8px 14px;
+      background: #ffffff;
+      color: #000000;
+      border: 2px solid #888888;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 700;
+      text-align: center;
+      white-space: pre-wrap;
+      pointer-events: none;
+    }
+
     #main-menu {
       position: absolute;
       inset: 0;
@@ -461,6 +480,7 @@
         <div id="crosshair-dot"></div>
         <img id="hand-icon" src="" alt="" />
         <span id="pickup-prompt">E to pickup</span>
+        <div id="say-bubble"></div>
       </div>
     </div>
   </main>

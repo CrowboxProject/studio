@@ -262,6 +262,31 @@
       background: linear-gradient(180deg, #b0e0e0 0%, #e1fcfc 100%);
     }
 
+    .home-actions {
+      display: flex;
+      justify-content: flex-end;
+      width: 100%;
+      max-width: 1280px;
+      margin: 0 auto;
+      flex-shrink: 0;
+    }
+
+    .game-delete {
+      margin-top: 6px;
+      background: #ffe7e5;
+      color: #7a1610;
+      border: 1px solid #b3261e;
+      border-radius: 4px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .game-delete:hover {
+      background: #ffd2ce;
+    }
+
     .game-thumb {
       width: 100%;
       aspect-ratio: 16 / 10;
@@ -560,7 +585,6 @@
     <nav class="titlebar-nav">
       <a href="./home.html" class="titlebar-btn active">Home</a>
       <a href="./index.html" class="titlebar-btn">Studio</a>
-      <button type="button" class="titlebar-btn" id="btn-upload-game">Upload</button>
     </nav>
     <div class="spacer"></div>
     <span id="user-badge" class="user-badge"></span>
@@ -663,7 +687,6 @@
     const mainContentEl = document.getElementById("main-content");
     const btnLogin = document.getElementById("btn-login");
     const btnRegister = document.getElementById("btn-register");
-    const btnUploadGame = document.getElementById("btn-upload-game");
     const userBadge = document.getElementById("user-badge");
     const toastEl = document.getElementById("toast");
 
@@ -935,7 +958,7 @@
       mainImg.alt = picks[0].title;
       const mainLabel = document.createElement("div");
       mainLabel.className = "feat-label";
-      mainLabel.textContent = picks[0].title + " \u2014 " + picks[0].author;
+      mainLabel.textContent = picks[0].title + " by " + picks[0].author;
       mainBox.append(mainImg, mainLabel);
       mainBox.onclick = () => launchGame(picks[0].id);
       area.appendChild(mainBox);
@@ -981,9 +1004,28 @@
 
       const author = document.createElement("div");
       author.className = "game-author";
-      author.textContent = "By " + game.author;
+      author.textContent = "by " + game.author;
 
       card.append(img, title, author);
+
+      if (game.isOwner) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "game-delete";
+        del.textContent = "Delete";
+        del.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          if (!confirm('Delete "' + game.title + '"?')) return;
+          try {
+            await api("/api/games/" + encodeURIComponent(game.id), { method: "DELETE" });
+            showToast('Deleted "' + game.title + '".');
+            refreshGames();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        });
+        card.appendChild(del);
+      }
       return card;
     }
 
@@ -1041,6 +1083,16 @@
 
       mainContentEl.innerHTML = "";
 
+      const actions = document.createElement("div");
+      actions.className = "home-actions";
+      const uploadBtn = document.createElement("button");
+      uploadBtn.type = "button";
+      uploadBtn.className = "titlebar-btn";
+      uploadBtn.textContent = "Upload Game";
+      uploadBtn.addEventListener("click", onUploadClick);
+      actions.appendChild(uploadBtn);
+      mainContentEl.appendChild(actions);
+
       const featuredSorted = [...serverGames].sort(
         (a, b) => Number(b.category === "featured") - Number(a.category === "featured")
       );
@@ -1094,7 +1146,6 @@
       openAuth("login");
     });
     btnRegister.addEventListener("click", () => openAuth("register"));
-    btnUploadGame.addEventListener("click", onUploadClick);
 
     authSwitch.addEventListener("click", () => setAuthMode(authMode === "login" ? "register" : "login"));
 

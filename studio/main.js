@@ -2,8 +2,19 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { GameEngine, updateBarrierUVs, updateSignTexture } from '../engine/engine.js';
+import {
+  GameEngine,
+  updateBarrierUVs,
+  updateSignTexture,
+  generateObjectId
+} from '../engine/engine.js';
 import { RoomMultiplayer, normalizeRoomCode } from '../engine/multiplayer.js';
+import {
+  openScriptEditor,
+  closeScriptEditor,
+  isScriptEditorOpen,
+  setScriptEditorStatus
+} from './blockly.js';
 
 const bundledEngineSource = import.meta.glob('../engine/engine.js', {
   eager: true,
@@ -34,6 +45,7 @@ const playtestHud = document.getElementById('playtest-hud');
 const crosshairDotEl = document.getElementById('crosshair-dot');
 const handIconEl = document.getElementById('hand-icon');
 const pickupPromptEl = document.getElementById('pickup-prompt');
+const sayBubbleEl = document.getElementById('say-bubble');
 
 const playtestMenuEl = document.getElementById('playtest-menu');
 const playtestMenuBgEl = document.getElementById('playtest-menu-bg');
@@ -116,6 +128,16 @@ const engine = new GameEngine(
   skyboxConfig
 );
 
+engine.onSay = (text) => {
+  if (!sayBubbleEl) return;
+  if (text) {
+    sayBubbleEl.textContent = text;
+    sayBubbleEl.style.display = 'block';
+  } else {
+    sayBubbleEl.style.display = 'none';
+  }
+};
+
 let isApplyingRemote = false;
 
 function captureEditorPayload() {
@@ -168,6 +190,7 @@ let shiftHeld = false;
 let ghostAttach = null;
 let isPlaying = false;
 let isMenuOpen = false;
+let isBlocklyOpen = false;
 let isRestoringHistory = false;
 let typeCounters = {};
 const editorObjects = [];
@@ -192,6 +215,10 @@ function getGameName() {
 }
 
 function updateSnap() {
+  if (isBlocklyOpen) {
+    snapStatusEl.textContent = 'EDITING SCRIPT';
+    return;
+  }
   if (isPlaying && isMenuOpen) {
     snapStatusEl.textContent = 'MAIN MENU';
     return;
@@ -249,19 +276,89 @@ function localBoxOf(obj) {
   const box = new THREE.Box3();
   const tmp = new THREE.Matrix4();
   let has = false;
-  obj.traverse((child) => {
-    if (!child.isMesh || !child.geometry) return;
-    child.geometry.computeBoundingBox();
-    if (!child.geometry.boundingBox) return;
-    tmp.multiplyMatrices(inv, child.matrixWorld);
-    const b = child.geometry.boundingBox.clone().applyMatrix4(tmp);
+  const unionBox = (b) => {
     if (has) box.union(b);
     else {
       box.copy(b);
       has = true;
     }
+  };
+  obj.traverse((child) => {
+    if (child.isSprite) {
+      tmp.multiplyMatrices(inv, child.matrixWorld);
+      const b = new THREE.Box3(
+        new THREE.Vector3(-0.5, -0.5, -0.5),
+        new THREE.Vector3(0.5, 0.5, 0.5)
+      ).applyMatrix4(tmp);
+      unionBox(b);
+      return;
+    }
+    if (!child.isMesh || !child.geometry) return;
+    child.geometry.computeBoundingBox();
+    if (!child.geometry.boundingBox) return;
+    tmp.multiplyMatrices(inv, child.matrixWorld);
+    const b = child.geometry.boundingBox.clone().applyMatrix4(tmp);
+    unionBox(b);
   });
   return has ? box : null;
+}
+
+function makeUniqueObjectId(usedIds) {
+  let id = generateObjectId();
+  while (usedIds && usedIds.has(id)) id = generateObjectId();
+  return id;
+}
+
+function getUsedObjectIds(exceptObj = null) {
+  const set = new Set();
+  editorObjects.forEach((o) => {
+    if (o !== exceptObj && o.userData.id) set.add(o.userData.id);
+  });
+  return set;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function openScriptEditorFor(obj) {
+  if (!obj || obj.userData.type !== 'script' || isBlocklyOpen) return;
+  isBlocklyOpen = true;
+  if (document.pointerLockElement === engine.renderer.domElement) {
+    document.exitPointerLock?.();
+  }
+  openScriptEditor(obj, {
+    getObjects: () =>
+      editorObjects
+        .filter((o) => o.userData.type !== 'script')
+        .map((o) => ({ id: o.userData.id || '', name: o.name || 'Object' })),
+    onSave: (data) => {
+      obj.userData.script = data;
+      engine.reloadScript(obj);
+      if (!isPlaying) pushHistory();
+    },
+    onRun: (data) => {
+      obj.userData.script = data;
+      engine.reloadScript(obj);
+      if (isPlaying && engine.scriptRuntime && engine.scriptRuntime.active) {
+        engine.runAllScriptHats(obj);
+      } else {
+        setScriptEditorStatus('Start Playtest to run.');
+      }
+    },
+    onClose: () => {
+      isBlocklyOpen = false;
+      updateSnap();
+      if (isPlaying && !isMenuOpen) {
+        engine.renderer.domElement.requestPointerLock?.();
+      }
+    }
+  });
+  updateSnap();
 }
 
 function ghostMeshMaterial(mat) {
@@ -439,10 +536,22 @@ function detachEditorObject(child) {
 function serializeObject(obj) {
   const isLight = obj.userData.type === 'light';
   const isSign = obj.userData.type === 'sign';
+  const isScript = obj.userData.type === 'script';
   const colorObj = isLight ? obj.userData.light.color : obj.material?.color;
   return {
+    id: obj.userData.id || '',
     name: obj.name,
     type: obj.userData.type,
+    script: isScript ? (obj.userData.script || null) : undefined,
+    texture:
+      obj.userData.texture && obj.userData.texture.src
+        ? {
+            src: obj.userData.texture.src,
+            mode: obj.userData.texture.mode || 'stretch',
+            tileSize:
+              Number(obj.userData.texture.tileSize) > 0 ? obj.userData.texture.tileSize : 1
+          }
+        : undefined,
     color: isSign
       ? obj.userData.signColor
       : colorObj
@@ -502,8 +611,10 @@ function clearEditorObjects() {
   editorObjects.forEach((obj) => {
     engine.scene.remove(obj);
     if (obj.userData.signTexture) obj.userData.signTexture.dispose();
+    if (obj.userData.scriptTexture) obj.userData.scriptTexture.dispose();
+    if (obj.userData._textureMap) obj.userData._textureMap.dispose();
     obj.traverse((child) => {
-      if (child.geometry) child.geometry.dispose();
+      if (child.geometry && !child.isSprite) child.geometry.dispose();
       if (child.material) {
         if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
         else child.material.dispose();
@@ -531,6 +642,14 @@ function restoreSnapshot(snapJson) {
 
   const created = (scene.objects || []).map((data) => engine.createObjectMesh(data, true));
   const sceneObjects = scene.objects || [];
+  const usedIds = new Set();
+  created.forEach((obj, i) => {
+    let id = sceneObjects[i].id;
+    id = typeof id === 'string' ? id.trim() : '';
+    if (!id || usedIds.has(id)) id = makeUniqueObjectId(usedIds);
+    usedIds.add(id);
+    obj.userData.id = id;
+  });
   created.forEach((obj, i) => {
     const parentIndex = sceneObjects[i].attachedTo;
     const parent =
@@ -761,6 +880,7 @@ transformControls.addEventListener('objectChange', () => {
   if (selectedObject.userData.type === 'barrier') {
     updateBarrierUVs(selectedObject);
   }
+  engine.updateObjectLook(selectedObject);
   syncPropertyInputs(selectedObject);
 });
 
@@ -771,8 +891,13 @@ function spawnObject(type, recordHistory = true) {
 
   const obj = engine.createObjectMesh(
     {
+      id: makeUniqueObjectId(getUsedObjectIds()),
       name: `${label} ${typeCounters[type]}`,
       type,
+      script:
+        type === 'script'
+          ? { mode: 'blocks', js: '', blocks: null, compiled: { defs: '', hats: [] } }
+          : undefined,
       color: type === 'light' ? '#fff2cc' : type === 'sign' ? '#f5f0e1' : '#b0b0b0',
       signText: type === 'sign' ? 'SIGN' : undefined,
       signFontSize: type === 'sign' ? 56 : undefined,
@@ -781,7 +906,12 @@ function spawnObject(type, recordHistory = true) {
       holdable: false,
       material: 'smooth',
       shininess: 0.5,
-      position: type === 'light' ? [0, 2.5, 0] : type === 'barrier' ? [0, 1.5, 0] : [0, 0.5, 0],
+      position:
+        type === 'light'
+          ? [0, 2.5, 0]
+          : type === 'barrier' || type === 'script'
+            ? [0, 1.5, 0]
+            : [0, 0.5, 0],
       quaternion: [0, 0, 0, 1],
       scale: [1, 1, 1]
     },
@@ -809,6 +939,7 @@ function pasteClipboard() {
 
   const data = {
     ...clipboardData,
+    id: makeUniqueObjectId(getUsedObjectIds()),
     name: `${label} ${typeCounters[type]}`,
     position: [
       clipboardData.position[0] + 1,
@@ -843,8 +974,10 @@ function deleteSelected() {
     if (obj.userData.signTexture) {
       obj.userData.signTexture.dispose();
     }
+    if (obj.userData.scriptTexture) obj.userData.scriptTexture.dispose();
+    if (obj.userData._textureMap) obj.userData._textureMap.dispose();
     obj.traverse((child) => {
-      if (child.geometry) child.geometry.dispose();
+      if (child.geometry && !child.isSprite) child.geometry.dispose();
       if (child.material) {
         if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
         else child.material.dispose();
@@ -887,6 +1020,7 @@ function enterGameFromMenu() {
   isMenuOpen = false;
   playtestMenuEl.classList.remove('open');
   playtestHud.style.display = 'block';
+  engine.startScripts();
   engine.renderer.domElement.requestPointerLock?.();
   updateSnap();
 }
@@ -898,6 +1032,7 @@ function togglePlaytest() {
 
   if (!isPlaying) {
     cancelAttachGhost();
+    if (isScriptEditorOpen()) closeScriptEditor();
     isPlaying = true;
     isMenuOpen = true;
     const sceneData = serializeSceneData();
@@ -925,6 +1060,7 @@ function togglePlaytest() {
     bpWidthEl.disabled = true;
     bpDepthEl.disabled = true;
   } else {
+    if (isScriptEditorOpen()) closeScriptEditor();
     isPlaying = false;
     isMenuOpen = false;
     playtestMenuEl.classList.remove('open');
@@ -1048,6 +1184,19 @@ async function buildStandaloneHtml() {
       color: #ffffff; font-size: 13px; font-weight: 700; white-space: nowrap;
       mix-blend-mode: difference;
     }
+        #say-bubble {
+      position: absolute;
+      left: 50%;
+      bottom: 14%;
+      transform: translateX(-50%);
+      display: none;
+      max-width: 72%;
+      padding: 8px 14px;
+      background: #ffffff; color: #000000;
+      border: 2px solid #888888; border-radius: 8px;
+      font-size: 16px; font-weight: 700; text-align: center; white-space: pre-wrap;
+      pointer-events: none;
+    }
     #main-menu {
       position: fixed; inset: 0; z-index: 20;
       display: flex; align-items: center; justify-content: center;
@@ -1117,6 +1266,7 @@ async function buildStandaloneHtml() {
     <div id="crosshair-dot"></div>
     <img id="hand-icon" src="${handDataUrl}" alt="" />
     <span id="pickup-prompt">E to pickup</span>
+    <div id="say-bubble"></div>
   </div>
   <script type="module">
     import * as THREE from 'three';
@@ -1139,6 +1289,7 @@ async function buildStandaloneHtml() {
     const dot = document.getElementById('crosshair-dot');
     const hand = document.getElementById('hand-icon');
     const prompt = document.getElementById('pickup-prompt');
+    const sayBubble = document.getElementById('say-bubble');
 
     document.title = GAME_NAME;
     document.getElementById('main-menu-title').textContent = GAME_NAME;
@@ -1155,6 +1306,15 @@ async function buildStandaloneHtml() {
       }
     }, { urls: SKYBOX_URLS });
 
+    engine.onSay = (text) => {
+      if (text) {
+        sayBubble.textContent = text;
+        sayBubble.style.display = 'block';
+      } else {
+        sayBubble.style.display = 'none';
+      }
+    };
+
     engine.loadStandaloneScene(SCENE_DATA);
 
     const statusEl = document.getElementById('exp-status');
@@ -1166,6 +1326,7 @@ async function buildStandaloneHtml() {
       started = true;
       menuEl.style.display = 'none';
       hudEl.style.display = 'block';
+      engine.startScripts();
       engine.renderer.domElement.requestPointerLock?.();
     }
 
@@ -1181,7 +1342,9 @@ async function buildStandaloneHtml() {
     });
 
     engine.renderer.domElement.addEventListener('pointerdown', () => {
-      if (started) engine.renderer.domElement.requestPointerLock?.();
+      if (!started) return;
+      engine.handlePrimaryClick();
+      engine.renderer.domElement.requestPointerLock?.();
     });
     window.addEventListener('mousemove', (e) => {
       if (started) engine.handleMouseMove(e.movementX, e.movementY);
@@ -1189,6 +1352,7 @@ async function buildStandaloneHtml() {
     window.addEventListener('keydown', (e) => {
       if (!started || document.activeElement === roomInput) return;
       if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      if (!e.repeat) engine.notifyScriptKey(e.code);
       if (e.code === 'KeyE' && !e.repeat) {
         engine.toggleHold();
         return;
@@ -1262,7 +1426,8 @@ function renderPropertiesPanel() {
   const isLight = obj.userData.type === 'light';
   const isBarrier = obj.userData.type === 'barrier';
   const isSign = obj.userData.type === 'sign';
-  const canPickMaterial = !isLight && !isBarrier && !isSign;
+  const isScript = obj.userData.type === 'script';
+  const canPickMaterial = !isLight && !isBarrier && !isSign && !isScript;
   const materialVal = obj.userData.material || 'smooth';
   const shininessVal =
     typeof obj.userData.shininess === 'number' ? obj.userData.shininess : 0.5;
@@ -1277,14 +1442,32 @@ function renderPropertiesPanel() {
     typeof obj.userData.signFontSize === 'number' && obj.userData.signFontSize > 0
       ? obj.userData.signFontSize
       : 56;
+  const texData = obj.userData.texture && obj.userData.texture.src ? obj.userData.texture : null;
+  const texMode =
+    texData && texData.mode === 'tile'
+      ? 'tile'
+      : texData && texData.mode === 'fit'
+        ? 'fit'
+        : 'stretch';
+  const texTile = texData && Number(texData.tileSize) > 0 ? texData.tileSize : 1;
   const attachChildren = getAttachedChildren(obj);
   const parentObj = obj.parent && editorObjects.includes(obj.parent) ? obj.parent : null;
 
   propertiesPanel.innerHTML = `
     <div class="prop-group">
-      <label>Name</label>
-      <input type="text" id="prop-name" value="${obj.name}" />
+      <label>ID</label>
+      <input type="text" id="prop-id" value="${escapeHtml(obj.userData.id || '')}" />
+      <span class="empty-state" id="prop-id-error"></span>
     </div>
+    <div class="prop-group">
+      <label>Name</label>
+      <input type="text" id="prop-name" value="${escapeHtml(obj.name)}" />
+    </div>
+    ${isScript ? `
+    <div class="prop-group">
+      <label>Script</label>
+      <button type="button" id="btn-edit-script">Edit Script</button>
+    </div>` : ''}
     ${isSign ? `
     <div class="prop-group">
       <label>Sign Text</label>
@@ -1294,10 +1477,11 @@ function renderPropertiesPanel() {
       <label>Font Size</label>
       <input type="number" id="prop-font-size" min="8" max="240" step="2" value="${fontSizeVal}" />
     </div>` : ''}
+    ${!isScript ? `
     <div class="prop-group">
       <label>Color</label>
       <input type="color" id="prop-color" value="${hexColor}" />
-    </div>
+    </div>` : ''}
     ${canPickMaterial ? `
     <div class="prop-group">
       <label>Material</label>
@@ -1307,13 +1491,33 @@ function renderPropertiesPanel() {
         <option value="grass" ${materialVal === 'grass' ? 'selected' : ''}>Grass</option>
         <option value="dots" ${materialVal === 'dots' ? 'selected' : ''}>Dots (Baseplate)</option>
       </select>
+    </div>
+    <div class="prop-group">
+      <label>Texture</label>
+      <input type="file" id="prop-texture-file" accept="image/*" />
+      ${
+        texData
+          ? `
+      <div class="attach-row"><span>Custom texture</span><button type="button" id="btn-remove-texture">Remove</button></div>
+      <label>Texture Mode</label>
+      <select id="prop-texture-mode">
+        <option value="stretch" ${texMode === 'stretch' ? 'selected' : ''}>Stretch</option>
+        <option value="tile" ${texMode === 'tile' ? 'selected' : ''}>Tile</option>
+        <option value="fit" ${texMode === 'fit' ? 'selected' : ''}>Fit</option>
+      </select>
+      <div id="prop-texture-tile-group" style="display: ${texMode === 'tile' ? 'flex' : 'none'}; flex-direction: column; gap: 5px; margin-top: 6px;">
+        <label>Tile Distance</label>
+        <input type="number" id="prop-texture-tile" min="0.05" step="0.05" value="${texTile}" />
+      </div>`
+          : '<span class="empty-state">No texture</span>'
+      }
     </div>` : ''}
-    ${!isLight ? `
+    ${!isLight && !isScript ? `
     <div class="prop-group">
       <label>Shininess <span id="prop-shininess-value">${round(shininessVal)}</span></label>
       <input type="range" id="prop-shininess" min="0" max="1" step="0.05" value="${shininessVal}" />
     </div>` : ''}
-    ${!isLight && !isBarrier ? `
+    ${!isLight && !isBarrier && !isScript ? `
     <div class="prop-group">
       <label>Physics</label>
       <label class="checkbox-row">
@@ -1326,7 +1530,7 @@ function renderPropertiesPanel() {
       <label>Weight (pounds)</label>
       <input type="number" id="prop-weight" min="0.1" step="1" value="${weightVal}" />
     </div>` : ''}` : ''}
-    ${!isLight ? `
+    ${!isLight && !isScript ? `
     <div class="prop-group">
       <label>Holdable</label>
       <label class="checkbox-row">
@@ -1381,11 +1585,50 @@ function renderPropertiesPanel() {
 
   syncPropertyInputs(obj);
 
+  const idInput = document.getElementById('prop-id');
+  const idErrorEl = document.getElementById('prop-id-error');
+  if (idInput) {
+    idInput.addEventListener('input', () => {
+      const val = idInput.value.trim();
+      if (!val) {
+        idErrorEl.textContent = 'ID cannot be empty.';
+        return;
+      }
+      if (getUsedObjectIds(obj).has(val)) {
+        idErrorEl.textContent = 'This ID is already used.';
+        return;
+      }
+      idErrorEl.textContent = '';
+      obj.userData.id = val;
+    });
+    idInput.addEventListener('change', () => {
+      const val = idInput.value.trim();
+      const problem = !val
+        ? 'ID cannot be empty.'
+        : getUsedObjectIds(obj).has(val)
+          ? 'This ID is already used.'
+          : '';
+      if (problem) {
+        idErrorEl.textContent = '';
+        idInput.value = obj.userData.id || '';
+        return;
+      }
+      obj.userData.id = val;
+      idInput.value = val;
+      pushHistory();
+    });
+  }
+
   document.getElementById('prop-name').addEventListener('input', (e) => {
     obj.name = e.target.value;
     renderSceneTree();
   });
   document.getElementById('prop-name').addEventListener('change', pushHistory);
+
+  const editScriptBtn = document.getElementById('btn-edit-script');
+  if (editScriptBtn) {
+    editScriptBtn.addEventListener('click', () => openScriptEditorFor(obj));
+  }
 
   const signTextEl = document.getElementById('prop-sign-text');
   if (signTextEl) {
@@ -1407,12 +1650,14 @@ function renderPropertiesPanel() {
   }
 
   const colorEl = document.getElementById('prop-color');
-  colorEl.addEventListener('input', (e) => {
-    if (isLight) obj.userData.light.color.set(e.target.value);
-    else if (isSign) updateSignTexture(obj, obj.userData.signText, e.target.value, obj.userData.signFontSize);
-    else if (obj.material?.color) obj.material.color.set(e.target.value);
-  });
-  colorEl.addEventListener('change', pushHistory);
+  if (colorEl) {
+    colorEl.addEventListener('input', (e) => {
+      if (isLight) obj.userData.light.color.set(e.target.value);
+      else if (isSign) updateSignTexture(obj, obj.userData.signText, e.target.value, obj.userData.signFontSize);
+      else if (obj.material?.color) obj.material.color.set(e.target.value);
+    });
+    colorEl.addEventListener('change', pushHistory);
+  }
 
   const materialEl = document.getElementById('prop-material');
   if (materialEl) {
@@ -1421,6 +1666,63 @@ function renderPropertiesPanel() {
       engine.updateObjectLook(obj);
       pushHistory();
     });
+  }
+
+  const textureFileEl = document.getElementById('prop-texture-file');
+  if (textureFileEl) {
+    textureFileEl.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file || !obj.material || Array.isArray(obj.material)) return;
+      try {
+        const src = await blobToDataUrl(file);
+        if (selectedObject !== obj) return;
+        const prev = obj.userData.texture || {};
+        obj.userData.texture = {
+          src,
+          mode: prev.mode === 'tile' || prev.mode === 'fit' ? prev.mode : 'stretch',
+          tileSize: Number(prev.tileSize) > 0 ? prev.tileSize : 1
+        };
+        if (obj.material.color) obj.material.color.set('#ffffff');
+        engine.updateObjectLook(obj);
+        renderPropertiesPanel();
+        pushHistory();
+      } catch (err) {
+        console.warn('Could not read texture image:', err);
+      }
+    });
+  }
+
+  const removeTextureBtn = document.getElementById('btn-remove-texture');
+  if (removeTextureBtn) {
+    removeTextureBtn.addEventListener('click', () => {
+      obj.userData.texture = null;
+      engine.updateObjectLook(obj);
+      renderPropertiesPanel();
+      pushHistory();
+    });
+  }
+
+  const textureModeEl = document.getElementById('prop-texture-mode');
+  if (textureModeEl) {
+    textureModeEl.addEventListener('change', (e) => {
+      if (!obj.userData.texture) return;
+      obj.userData.texture.mode = e.target.value;
+      engine.updateObjectLook(obj);
+      const tileGroup = document.getElementById('prop-texture-tile-group');
+      if (tileGroup) tileGroup.style.display = e.target.value === 'tile' ? 'flex' : 'none';
+      pushHistory();
+    });
+  }
+
+  const textureTileEl = document.getElementById('prop-texture-tile');
+  if (textureTileEl) {
+    textureTileEl.addEventListener('input', (e) => {
+      const val = parseFloat(e.target.value);
+      if (!obj.userData.texture || Number.isNaN(val) || val <= 0) return;
+      obj.userData.texture.tileSize = val;
+      engine.updateObjectLook(obj);
+    });
+    textureTileEl.addEventListener('change', pushHistory);
   }
 
   const shininessEl = document.getElementById('prop-shininess');
@@ -1503,6 +1805,7 @@ function renderPropertiesPanel() {
       if (!Number.isNaN(val)) {
         obj.scale[axis] = val;
         if (obj.userData.type === 'barrier') updateBarrierUVs(obj);
+        engine.updateObjectLook(obj);
       }
     });
     sclInput.addEventListener('change', pushHistory);
@@ -1556,6 +1859,7 @@ let pointerDownPos = { x: 0, y: 0 };
 
 engine.renderer.domElement.addEventListener('pointerdown', (e) => {
   if (isPlaying && !isMenuOpen) {
+    engine.handlePrimaryClick();
     engine.renderer.domElement.requestPointerLock?.();
     return;
   }
@@ -1588,6 +1892,25 @@ engine.renderer.domElement.addEventListener('pointerup', (e) => {
     if (!editorObjects.includes(hitObj)) hitObj = null;
   }
   selectObject(hitObj);
+});
+
+engine.renderer.domElement.addEventListener('dblclick', (e) => {
+  if (isPlaying || ghostAttach) return;
+  const rect = engine.renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, engine.camera);
+  const hits = raycaster.intersectObjects(editorObjects, true);
+  let hitObj = null;
+  if (hits.length > 0) {
+    hitObj = hits[0].object;
+    while (hitObj && !editorObjects.includes(hitObj)) hitObj = hitObj.parent;
+    if (!editorObjects.includes(hitObj)) hitObj = null;
+  }
+  const root = hitObj ? getEditorRoot(hitObj) : null;
+  if (root && root.userData.type === 'script') {
+    openScriptEditorFor(root);
+  }
 });
 
 engine.renderer.domElement.addEventListener('pointermove', (e) => {
@@ -1857,9 +2180,30 @@ function renderMyGames() {
     loadBtn.addEventListener('click', () => {
       loadServerGame(game.id);
     });
-    row.append(name, iconBtn, loadBtn);
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.textContent = 'Delete';
+    deleteBtn.title = 'Delete this game from the server';
+    deleteBtn.addEventListener('click', () => {
+      deleteServerGame(game);
+    });
+    row.append(name, iconBtn, loadBtn, deleteBtn);
     myGamesListEl.appendChild(row);
   });
+}
+
+async function deleteServerGame(game) {
+  if (isPlaying) return;
+  if (!confirm(`Delete "${game.title}"? This cannot be undone.`)) return;
+  studioAuthStatus.textContent = `Deleting "${game.title}"...`;
+  try {
+    await apiRequest(`/api/games/${encodeURIComponent(game.id)}`, { method: 'DELETE' });
+    if (loadedGameId === game.id) loadedGameId = null;
+    studioAuthStatus.textContent = `Deleted "${game.title}"`;
+    await loadMyGames();
+  } catch (err) {
+    studioAuthStatus.textContent = 'Delete failed: ' + err.message;
+  }
 }
 
 async function loadMyGames() {
@@ -2047,12 +2391,14 @@ window.addEventListener('keydown', (e) => {
     closeAuthModal();
     return;
   }
+  if (isScriptEditorOpen()) return;
 
   if (isPlaying) {
     if (isMenuOpen || document.activeElement === roomCodeInput || document.activeElement === menuRoomCodeInput) {
       return;
     }
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    if (!e.repeat) engine.notifyScriptKey(e.code);
     if (e.code === 'KeyE' && !e.repeat) {
       engine.toggleHold();
       return;
@@ -2131,7 +2477,7 @@ function animate(now) {
   const dt = (now - lastTime) / 1000;
   lastTime = now;
 
-  if (isPlaying && !isMenuOpen) {
+  if (isPlaying && !isMenuOpen && !isBlocklyOpen) {
     engine.step(dt);
   }
   if (isPlaying) {

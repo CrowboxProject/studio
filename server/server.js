@@ -493,9 +493,10 @@ async function handleApi(req, res, pathname) {
   }
 
   if (pathname === '/api/games' && method === 'GET') {
+    const user = sessionUser(req);
     const games = [...db.games]
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-      .map(publicGame);
+      .map((g) => ({ ...publicGame(g), isOwner: Boolean(user && g.authorId === user.id) }));
     sendJson(res, 200, { games });
     return true;
   }

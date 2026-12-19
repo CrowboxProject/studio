@@ -147,35 +147,104 @@ function createDotsTexture(anisotropy) {
   return tex;
 }
 
-function enableWorldTiling(mat) {
+function attachWorldTiling(mat) {
+  if (mat.userData.cbTilingAttached) return;
+  mat.userData.cbTilingAttached = true;
   mat.onBeforeCompile = (shader) => {
+    const p = mat.userData.cbParams || (mat.userData.cbParams = {});
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;'
+        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;\nvarying vec3 vCbLocalPos;\nvarying vec3 vCbLocalNormal;'
       )
       .replace(
         '#include <begin_vertex>',
-        '#include <begin_vertex>\nvCbWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvCbWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
+        '#include <begin_vertex>\nvCbWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvCbWorldNormal = normalize(mat3(modelMatrix) * objectNormal);\nvCbLocalPos = position;\nvCbLocalNormal = normalize(objectNormal);'
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;\nuniform mat3 mapTransform;'
+        '#include <common>\nvarying vec3 vCbWorldPos;\nvarying vec3 vCbWorldNormal;\nvarying vec3 vCbLocalPos;\nvarying vec3 vCbLocalNormal;\nuniform mat3 mapTransform;\nuniform float cbWorldTiling;\nuniform float cbTexFit;\nuniform float cbFitAspect;\nuniform vec3 cbObjScale;'
       )
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-  vec3 cbN = abs(normalize(vCbWorldNormal));
-  vec3 cbW = pow(cbN, vec3(6.0));
-  cbW /= max(cbW.x + cbW.y + cbW.z, 1e-5);
-  vec4 cbX = texture2D(map, (mapTransform * vec3(vCbWorldPos.zy, 1.0)).xy);
-  vec4 cbY = texture2D(map, (mapTransform * vec3(vCbWorldPos.xz, 1.0)).xy);
-  vec4 cbZ = texture2D(map, (mapTransform * vec3(vCbWorldPos.xy, 1.0)).xy);
-  diffuseColor *= cbX * cbW.x + cbY * cbW.y + cbZ * cbW.z;
+  if (cbTexFit > 0.5) {
+    vec3 cbLN = abs(normalize(vCbLocalNormal));
+    vec3 cbLW = pow(cbLN, vec3(6.0));
+    cbLW /= max(cbLW.x + cbLW.y + cbLW.z, 1e-5);
+    vec3 cbSC = max(abs(cbObjScale), vec3(0.001));
+    vec2 cbUVX = vec2(vCbLocalPos.z, vCbLocalPos.y) + 0.5;
+    vec2 cbUVY = vec2(vCbLocalPos.x, vCbLocalPos.z) + 0.5;
+    vec2 cbUVZ = vec2(vCbLocalPos.x, vCbLocalPos.y) + 0.5;
+    float cbF = (cbSC.z / cbSC.y) / max(cbFitAspect, 0.001);
+    if (cbF > 1.0) cbUVX.x = (cbUVX.x - 0.5) * cbF + 0.5;
+    else cbUVX.y = (cbUVX.y - 0.5) / max(cbF, 0.001) + 0.5;
+    cbF = (cbSC.x / cbSC.z) / max(cbFitAspect, 0.001);
+    if (cbF > 1.0) cbUVY.x = (cbUVY.x - 0.5) * cbF + 0.5;
+    else cbUVY.y = (cbUVY.y - 0.5) / max(cbF, 0.001) + 0.5;
+    cbF = (cbSC.x / cbSC.y) / max(cbFitAspect, 0.001);
+    if (cbF > 1.0) cbUVZ.x = (cbUVZ.x - 0.5) * cbF + 0.5;
+    else cbUVZ.y = (cbUVZ.y - 0.5) / max(cbF, 0.001) + 0.5;
+    vec2 cbInX = step(vec2(0.0), cbUVX) * step(cbUVX, vec2(1.0));
+    vec2 cbInY = step(vec2(0.0), cbUVY) * step(cbUVY, vec2(1.0));
+    vec2 cbInZ = step(vec2(0.0), cbUVZ) * step(cbUVZ, vec2(1.0));
+    float cbVX = cbInX.x * cbInX.y;
+    float cbVY = cbInY.x * cbInY.y;
+    float cbVZ = cbInZ.x * cbInZ.y;
+    float cbTotal = cbLW.x * cbVX + cbLW.y * cbVY + cbLW.z * cbVZ;
+    if (cbTotal > 0.001) {
+      vec4 cbSum =
+        texture2D(map, clamp(cbUVX, 0.0, 1.0)) * cbLW.x * cbVX +
+        texture2D(map, clamp(cbUVY, 0.0, 1.0)) * cbLW.y * cbVY +
+        texture2D(map, clamp(cbUVZ, 0.0, 1.0)) * cbLW.z * cbVZ;
+      diffuseColor *= cbSum / cbTotal;
+    }
+  } else if (cbWorldTiling > 0.5) {
+    vec3 cbN = abs(normalize(vCbWorldNormal));
+    vec3 cbW = pow(cbN, vec3(6.0));
+    cbW /= max(cbW.x + cbW.y + cbW.z, 1e-5);
+    vec4 cbX = texture2D(map, (mapTransform * vec3(vCbWorldPos.zy, 1.0)).xy);
+    vec4 cbY = texture2D(map, (mapTransform * vec3(vCbWorldPos.xz, 1.0)).xy);
+    vec4 cbZ = texture2D(map, (mapTransform * vec3(vCbWorldPos.xy, 1.0)).xy);
+    diffuseColor *= cbX * cbW.x + cbY * cbW.y + cbZ * cbW.z;
+  } else {
+    diffuseColor *= texture2D(map, vMapUv);
+  }
 #endif`
       );
+    shader.uniforms.cbWorldTiling = { value: p.worldTiling ? 1 : 0 };
+    shader.uniforms.cbTexFit = { value: p.fit ? 1 : 0 };
+    shader.uniforms.cbFitAspect = { value: p.aspect || 1 };
+    shader.uniforms.cbObjScale = {
+      value: new THREE.Vector3(
+        p.scale ? p.scale[0] : 1,
+        p.scale ? p.scale[1] : 1,
+        p.scale ? p.scale[2] : 1
+      )
+    };
+    mat.userData._cbUniforms = shader.uniforms;
   };
+  mat.needsUpdate = true;
+}
+
+function updateMaterialParams(mat, params) {
+  if (!mat || Array.isArray(mat)) return;
+  const wasAttached = Boolean(mat.userData.cbTilingAttached);
+  attachWorldTiling(mat);
+  const p = mat.userData.cbParams || (mat.userData.cbParams = {});
+  if ('worldTiling' in params) p.worldTiling = params.worldTiling ? 1 : 0;
+  if ('fit' in params) p.fit = params.fit ? 1 : 0;
+  if ('aspect' in params) p.aspect = Number(params.aspect) || 1;
+  if ('scale' in params && Array.isArray(params.scale)) p.scale = params.scale;
+  const u = mat.userData._cbUniforms;
+  if (u) {
+    u.cbWorldTiling.value = p.worldTiling ? 1 : 0;
+    u.cbTexFit.value = p.fit ? 1 : 0;
+    u.cbFitAspect.value = p.aspect || 1;
+    if (p.scale) u.cbObjScale.value.set(p.scale[0], p.scale[1], p.scale[2]);
+  }
+  if (!wasAttached) mat.needsUpdate = true;
 }
 
 function createBarrierTexture(anisotropy) {
@@ -248,6 +317,461 @@ function createPlayerFaceTexture() {
   tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
+}
+
+function createScriptBillboardTexture(anisotropy) {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = '#222222';
+  ctx.font = '700 112px "Courier New", Courier, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('</>', size / 2, size / 2 + 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return { tex, canvas };
+}
+
+function createSayBubbleTexture(text, anisotropy) {
+  const scale = 2;
+  const fontSize = 40 * scale;
+  const pad = 20 * scale;
+  const border = 4;
+  const maxTextWidth = 420 * scale;
+  const font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
+  const measureCanvas = document.createElement('canvas');
+  const measureCtx = measureCanvas.getContext('2d');
+  measureCtx.font = font;
+
+  const rawLines = String(text == null ? '' : text).split('\n');
+  const lines = [];
+  for (const raw of rawLines) {
+    const words = raw.split(/\s+/).filter(Boolean);
+    if (!words.length) {
+      lines.push('');
+      continue;
+    }
+    let line = '';
+    for (const word of words) {
+      const attempt = line ? line + ' ' + word : word;
+      if (measureCtx.measureText(attempt).width <= maxTextWidth || !line) {
+        line = attempt;
+      } else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    lines.push(line);
+  }
+
+  let maxLineWidth = 0;
+  lines.forEach((line) => {
+    maxLineWidth = Math.max(maxLineWidth, measureCtx.measureText(line).width);
+  });
+  const lineHeight = Math.round(fontSize * 1.25);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(4 * pad + Math.ceil(maxLineWidth), 180);
+  canvas.height = Math.max(2 * pad + lines.length * lineHeight, 110);
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  const r = 16 * scale;
+  const inset = border / 2;
+  ctx.beginPath();
+  ctx.moveTo(inset + r, inset);
+  ctx.arcTo(w - inset, inset, w - inset, h - inset, r);
+  ctx.arcTo(w - inset, h - inset, inset, h - inset, r);
+  ctx.arcTo(inset, h - inset, inset, inset, r);
+  ctx.arcTo(inset, inset, w - inset, inset, r);
+  ctx.closePath();
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = border;
+  ctx.strokeStyle = '#888888';
+  ctx.stroke();
+
+  ctx.font = font;
+  ctx.fillStyle = '#000000';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const startY = h / 2 - ((lines.length - 1) * lineHeight) / 2;
+  lines.forEach((line, i) => ctx.fillText(line, w / 2, startY + i * lineHeight));
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return { tex, canvas };
+}
+
+let objectIdCounter = 0;
+export function generateObjectId() {
+  objectIdCounter = (objectIdCounter + 1) % 1679616;
+  const rand = Math.floor(Math.random() * 1679616)
+    .toString(36)
+    .padStart(4, '0');
+  return `obj_${Date.now().toString(36)}_${objectIdCounter.toString(36)}${rand}`;
+}
+
+function createStopError() {
+  const err = new Error('Script stopped');
+  err.__scriptStop = true;
+  return err;
+}
+
+class ScriptRuntime {
+  constructor(engine, entries) {
+    this.engine = engine;
+    this.active = false;
+    this.contexts = [];
+    this.api = {
+      wait: (ms) => this.wait(ms),
+      broadcast: (message) => this.broadcast(message),
+      say: (text, seconds, target) =>
+        this.engine.say(text, seconds, target && target.__entry ? target.__entry : null),
+      getObjectById: (id) => this.getObjectById(id),
+      createObject: (type, x, y, z, color) => this.createObject(type, x, y, z, color)
+    };
+    entries.forEach((entry) => {
+      if (entry && entry.obj && entry.obj.userData.type === 'script') {
+        this.addScript(entry);
+      }
+    });
+  }
+
+  requireActive() {
+    if (!this.active) throw createStopError();
+  }
+
+  makeObjectHandle(targetEntry) {
+    const runtime = this;
+    const hasTarget = Boolean(targetEntry && targetEntry.obj);
+    const call = (fn) => (...args) => {
+      runtime.requireActive();
+      if (!hasTarget) return undefined;
+      return fn(...args);
+    };
+    return {
+      __entry: hasTarget ? targetEntry : null,
+      get id() {
+        runtime.requireActive();
+        return hasTarget ? targetEntry.obj.userData.id || '' : '';
+      },
+      get name() {
+        runtime.requireActive();
+        return hasTarget ? targetEntry.obj.name || '' : '';
+      },
+      get x() {
+        runtime.requireActive();
+        return hasTarget ? runtime.engine.getEntryPosition(targetEntry).x : 0;
+      },
+      get y() {
+        runtime.requireActive();
+        return hasTarget ? runtime.engine.getEntryPosition(targetEntry).y : 0;
+      },
+      get z() {
+        runtime.requireActive();
+        return hasTarget ? runtime.engine.getEntryPosition(targetEntry).z : 0;
+      },
+      getPosition: () => {
+        runtime.requireActive();
+        return hasTarget
+          ? runtime.engine.getEntryPosition(targetEntry)
+          : { x: 0, y: 0, z: 0 };
+      },
+      setPosition: call((x, y, z) => runtime.engine.setEntryPosition(targetEntry, x, y, z)),
+      move: call((dx, dy, dz) => runtime.engine.moveEntry(targetEntry, dx, dy, dz)),
+      turn: call((deg) => runtime.engine.turnEntry(targetEntry, deg)),
+      setId: call((value) => {
+        const id = value == null ? '' : String(value).trim();
+        if (id) targetEntry.obj.userData.id = id;
+      }),
+      setName: call((value) => {
+        targetEntry.obj.name = value == null ? '' : String(value);
+      }),
+      setColor: call((color) => runtime.engine.setEntryColor(targetEntry, color)),
+      setMaterial: call((material) => runtime.engine.setEntryMaterial(targetEntry, material)),
+      setShininess: call((value) => runtime.engine.setEntryShininess(targetEntry, value)),
+      setPhysics: call((value) => runtime.engine.setEntryPhysics(targetEntry, Boolean(value))),
+      setWeight: call((value) => runtime.engine.setEntryWeight(targetEntry, value)),
+      setHoldable: call((value) => runtime.engine.setEntryHoldable(targetEntry, Boolean(value))),
+      setScale: call((x, y, z) => runtime.engine.setEntryScale(targetEntry, x, y, z)),
+      setRotation: call((x, y, z) => runtime.engine.setEntryRotation(targetEntry, x, y, z)),
+      setSignText: call((text) => runtime.engine.setEntrySignText(targetEntry, text)),
+      setFontSize: call((value) => runtime.engine.setEntryFontSize(targetEntry, value)),
+      setTexture: call((src, mode, tile) => runtime.engine.setEntryTexture(targetEntry, src, mode, tile)),
+      setTextureMode: call((mode) => runtime.engine.setEntryTextureMode(targetEntry, mode)),
+      setTileDistance: call((value) => runtime.engine.setEntryTileDistance(targetEntry, value)),
+      clearTexture: call(() => runtime.engine.clearEntryTexture(targetEntry)),
+      attachTo: call((other) => {
+        const otherEntry = other && other.__entry ? other.__entry : null;
+        if (otherEntry) runtime.engine.attachEntry(targetEntry, otherEntry);
+      }),
+      detach: call(() => runtime.engine.detachEntry(targetEntry))
+    };
+  }
+
+  getObjectById(id) {
+    const key = id == null ? '' : String(id).trim();
+    if (!key) return this.makeObjectHandle(null);
+    const entry = this.engine.findEntryById ? this.engine.findEntryById(key) : null;
+    return this.makeObjectHandle(entry || null);
+  }
+
+  createObject(type, x, y, z, color) {
+    this.requireActive();
+    const entry = this.engine.spawnRuntimeObject(type, x, y, z, { color });
+    return this.makeObjectHandle(entry || null);
+  }
+
+  buildHats(compiled, handle) {
+    if (compiled && compiled.mode === 'js' && typeof compiled.js === 'string') {
+      return this.buildJsHats(compiled.js, handle);
+    }
+    const defs = compiled && typeof compiled.defs === 'string' ? compiled.defs : '';
+    const list = compiled && Array.isArray(compiled.hats) ? compiled.hats : [];
+    const hatSrc = list
+      .map((hat) => {
+        const kind = hat && typeof hat.kind === 'string' ? hat.kind : 'clicked';
+        const key = hat && typeof hat.key === 'string' ? hat.key : '';
+        const message = hat && typeof hat.message === 'string' ? hat.message : '';
+        const target = hat && typeof hat.target === 'string' ? hat.target : 'global';
+        const targetId = hat && typeof hat.targetId === 'string' ? hat.targetId : '';
+        const code = hat && typeof hat.code === 'string' ? hat.code : '';
+        return `{ kind: ${JSON.stringify(kind)}, key: ${JSON.stringify(key)}, message: ${JSON.stringify(message)}, target: ${JSON.stringify(target)}, targetId: ${JSON.stringify(targetId)}, fn: async function() {\n${code}\n} }`;
+      })
+      .join(',\n');
+    const src = `${defs}\nreturn [\n${hatSrc}\n];`;
+    const factory = new Function('object', 'api', src);
+    const result = factory(handle, this.api);
+    return Array.isArray(result) ? result : [];
+  }
+
+  buildJsHats(source, handle) {
+    const hats = [];
+    const normTarget = (target) => (target === 'attached' || target === 'id' ? target : 'global');
+    const cleanId = (value) => (value == null ? '' : String(value).trim());
+    const onStart = (fn) => {
+      if (typeof fn === 'function') {
+        hats.push({ kind: 'start', key: '', message: '', target: 'global', targetId: '', fn });
+      }
+    };
+    const onClicked = (fn, target, targetId) => {
+      if (typeof fn === 'function') {
+        hats.push({
+          kind: 'clicked',
+          key: '',
+          message: '',
+          target: normTarget(target),
+          targetId: cleanId(targetId),
+          fn
+        });
+      }
+    };
+    const onKey = (key, fn, target, targetId) => {
+      if (typeof fn === 'function') {
+        hats.push({
+          kind: 'key',
+          key: key == null || key === '' ? 'Space' : String(key),
+          message: '',
+          target: normTarget(target),
+          targetId: cleanId(targetId),
+          fn
+        });
+      }
+    };
+    const onReceive = (message, fn) => {
+      if (typeof fn === 'function') {
+        hats.push({
+          kind: 'receive',
+          key: '',
+          message: message == null ? '' : String(message),
+          target: 'global',
+          targetId: '',
+          fn
+        });
+      }
+    };
+    const factory = new Function(
+      'object',
+      'api',
+      'onStart',
+      'onClicked',
+      'onKey',
+      'onReceive',
+      source
+    );
+    factory(handle, this.api, onStart, onClicked, onKey, onReceive);
+    return hats;
+  }
+
+  addScript(entry) {
+    const obj = entry.obj;
+    const script = obj.userData.script || {};
+    const compiled = script.compiled || { defs: '', hats: [] };
+    const targetEntry = entry.parent || entry;
+    const handle = this.makeObjectHandle(targetEntry);
+    let hats = [];
+    try {
+      hats = this.buildHats(compiled, handle);
+    } catch (err) {
+      console.warn(`Script build failed for "${obj.name || 'Script'}":`, err);
+    }
+    const context = { entry, obj, targetEntry, handle, hats };
+    this.contexts.push(context);
+    return context;
+  }
+
+  reloadScript(obj) {
+    const entry = this.engine.physicsEntries.find((e) => e.obj === obj);
+    if (!entry) return null;
+    const idx = this.contexts.findIndex((c) => c.obj === obj);
+    if (idx >= 0) this.contexts.splice(idx, 1);
+    return this.addScript(entry);
+  }
+
+  wait(ms) {
+    return new Promise((resolve, reject) => {
+      if (!this.active) {
+        reject(createStopError());
+        return;
+      }
+      const delay = Math.max(0, Number(ms) || 0);
+      setTimeout(() => {
+        if (!this.active) reject(createStopError());
+        else resolve();
+      }, delay);
+    });
+  }
+
+  async runHat(hat) {
+    if (!this.active) return;
+    try {
+      await hat.fn();
+    } catch (err) {
+      if (!(err && err.__scriptStop)) {
+        console.warn('Script error:', err);
+      }
+    }
+  }
+
+  triggerOnContext(context, kind, payload) {
+    if (!this.active) return;
+    context.hats.forEach((hat) => {
+      if (!hat || hat.kind !== kind) return;
+      if (kind === 'key' && String(hat.key) !== String(payload)) return;
+      if (kind === 'receive' && String(hat.message) !== String(payload)) return;
+      this.runHat(hat);
+    });
+  }
+
+  findContext(entryOrObj) {
+    if (!entryOrObj) return null;
+    const obj = entryOrObj.obj ? entryOrObj.obj : entryOrObj;
+    return this.contexts.find((c) => c.obj === obj || c.entry === entryOrObj) || null;
+  }
+
+  triggerScript(entryOrObj, kind, payload) {
+    const context = this.findContext(entryOrObj);
+    if (context) this.triggerOnContext(context, kind, payload);
+  }
+
+  entryMatchesId(entry, targetId) {
+    const id = targetId == null ? '' : String(targetId).trim();
+    if (!id) return false;
+    let cur = entry;
+    while (cur) {
+      if (cur.obj && cur.obj.userData && String(cur.obj.userData.id || '') === id) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  isEntryOrChild(entry, target) {
+    if (!entry || !target) return false;
+    let cur = entry;
+    while (cur) {
+      if (cur === target) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
+  triggerClicked(hitEntry) {
+    if (!this.active) return;
+    this.contexts.forEach((context) => {
+      context.hats.forEach((hat) => {
+        if (!hat || hat.kind !== 'clicked') return;
+        const target = hat.target || 'global';
+        let ok = false;
+        if (target === 'global') ok = true;
+        else if (target === 'attached') ok = this.isEntryOrChild(hitEntry, context.targetEntry);
+        else if (target === 'id') ok = this.entryMatchesId(hitEntry, hat.targetId);
+        if (ok) this.runHat(hat);
+      });
+    });
+  }
+
+  triggerKey(code) {
+    if (!this.active) return;
+    const heldRoot = this.engine.heldEntry || null;
+    this.contexts.forEach((context) => {
+      context.hats.forEach((hat) => {
+        if (!hat || hat.kind !== 'key' || String(hat.key) !== String(code)) return;
+        const target = hat.target || 'global';
+        let ok = false;
+        if (target === 'global') ok = true;
+        else if (target === 'attached') {
+          ok = Boolean(heldRoot) && this.engine.getRootEntry(context.targetEntry) === heldRoot;
+        } else if (target === 'id') {
+          const id = hat.targetId == null ? '' : String(hat.targetId).trim();
+          if (id && heldRoot) {
+            const targetEntry = this.engine.findEntryById(id);
+            ok = Boolean(targetEntry) && this.engine.getRootEntry(targetEntry) === heldRoot;
+          }
+        }
+        if (ok) this.runHat(hat);
+      });
+    });
+  }
+
+  runAllHats(entryOrObj) {
+    const context = this.findContext(entryOrObj);
+    if (!context || !this.active) return;
+    context.hats.forEach((hat) => this.runHat(hat));
+  }
+
+  start() {
+    if (this.active) return;
+    this.active = true;
+    this.contexts.forEach((context) => this.triggerOnContext(context, 'start'));
+  }
+
+  stop() {
+    this.active = false;
+    this.contexts = [];
+  }
+
+  handleKey(code) {
+    this.triggerKey(code);
+  }
+
+  broadcast(message) {
+    if (!this.active) return;
+    const msg = message == null ? '' : String(message);
+    this.contexts.forEach((context) => this.triggerOnContext(context, 'receive', msg));
+  }
 }
 
 function createSignCanvasTexture(text, bgColor, fontSize, anisotropy) {
@@ -529,6 +1053,538 @@ export class GameEngine {
     this.walkSpeed = 5.5;
     this.sprintSpeed = 9.0;
     this.jumpSpeed = 9.5;
+
+    this.scriptRuntime = null;
+    this.onSay = null;
+    this._sayTimer = null;
+    this._sayBubble = null;
+    this.textureLoader = null;
+  }
+
+  say(text, seconds = 2.5, targetEntry = null) {
+    if (this._sayTimer) {
+      clearTimeout(this._sayTimer);
+      this._sayTimer = null;
+    }
+    this._clearSayBubble();
+    const msg = text == null ? '' : String(text);
+    if (!msg) {
+      this.onSay?.(null);
+      return;
+    }
+    const entry = targetEntry && targetEntry.obj ? targetEntry : null;
+    if (entry) {
+      this.onSay?.(null);
+      this._showSayBubble(msg, entry);
+    } else {
+      this.onSay?.(msg);
+    }
+    const delay = Math.max(0.2, Number(seconds) || 2.5) * 1000;
+    this._sayTimer = setTimeout(() => {
+      this._sayTimer = null;
+      this._clearSayBubble();
+      this.onSay?.(null);
+    }, delay);
+  }
+
+  _showSayBubble(text, entry) {
+    const { tex, canvas } = createSayBubbleTexture(text, this.maxAniso);
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 999;
+    const worldWidth = canvas.width * 0.0032;
+    const worldHeight = canvas.height * 0.0032;
+    sprite.scale.set(worldWidth, worldHeight, 1);
+    this.scene.add(sprite);
+    this._sayBubble = {
+      sprite,
+      tex,
+      entry,
+      worldHeight
+    };
+    this._updateSayBubblePosition();
+  }
+
+  _updateSayBubblePosition() {
+    const bubble = this._sayBubble;
+    if (!bubble || !bubble.sprite) return;
+    const entry = bubble.entry;
+    if (!entry || !entry.obj) return;
+    const root = entry.obj;
+    root.updateWorldMatrix(true, true);
+    const box = new THREE.Box3();
+    root.traverse((child) => {
+      if (!child.visible) return;
+      if (!child.isMesh && !child.isSprite) return;
+      if (!child.geometry) return;
+      if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+      if (!child.geometry.boundingBox) return;
+      const childBox = child.geometry.boundingBox.clone().applyMatrix4(child.matrixWorld);
+      box.union(childBox);
+    });
+    if (box.isEmpty()) {
+      const p = root.getWorldPosition(new THREE.Vector3());
+      const sy = Math.abs(root.scale ? root.scale.y : 1) || 1;
+      bubble.sprite.position.set(
+        p.x,
+        p.y + sy * 0.5 + bubble.worldHeight / 2 + 0.12,
+        p.z
+      );
+      return;
+    }
+    const center = box.getCenter(new THREE.Vector3());
+    bubble.sprite.position.set(
+      center.x,
+      box.max.y + bubble.worldHeight / 2 + 0.12,
+      center.z
+    );
+  }
+
+  _clearSayBubble() {
+    const bubble = this._sayBubble;
+    if (!bubble) return;
+    this._sayBubble = null;
+    if (bubble.sprite) {
+      this.scene.remove(bubble.sprite);
+      if (bubble.sprite.material) bubble.sprite.material.dispose();
+    }
+    if (bubble.tex) bubble.tex.dispose();
+  }
+
+  startScripts() {
+    this.scriptRuntime?.start();
+  }
+
+  notifyScriptKey(code) {
+    this.scriptRuntime?.handleKey(code);
+  }
+
+  findEntryById(id) {
+    const key = id == null ? '' : String(id).trim();
+    if (!key) return null;
+    return (
+      this.physicsEntries.find(
+        (entry) => entry && entry.obj && String(entry.obj.userData.id || '') === key
+      ) || null
+    );
+  }
+
+  setEntryColor(entry, color) {
+    if (!entry || !entry.obj) return;
+    const hex = typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : null;
+    if (!hex) return;
+    const obj = entry.obj;
+    if (obj.userData.type === 'light') {
+      obj.userData.light?.color.set(hex);
+      return;
+    }
+    if (obj.userData.type === 'sign') {
+      updateSignTexture(obj, obj.userData.signText, hex, obj.userData.signFontSize);
+      return;
+    }
+    if (obj.material && !Array.isArray(obj.material) && obj.material.color) {
+      obj.material.color.set(hex);
+    }
+  }
+
+  setEntryMaterial(entry, material) {
+    if (!entry || !entry.obj) return;
+    if (!['smooth', 'bricks', 'grass', 'dots'].includes(material)) return;
+    const obj = entry.obj;
+    if (['light', 'script', 'sign', 'barrier'].includes(obj.userData.type)) return;
+    obj.userData.material = material;
+    this.updateObjectLook(obj);
+  }
+
+  setEntryShininess(entry, value) {
+    if (!entry || !entry.obj) return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    entry.obj.userData.shininess = Math.min(1, Math.max(0, n));
+    this.updateObjectLook(entry.obj);
+  }
+
+  setEntryPhysics(entry, enabled) {
+    if (!entry || !entry.obj) return;
+    const obj = entry.obj;
+    if (['light', 'script', 'barrier'].includes(obj.userData.type)) return;
+    obj.userData.physics = Boolean(enabled);
+    entry.isDynamic = Boolean(enabled);
+    const weight =
+      typeof obj.userData.weight === 'number' && obj.userData.weight > 0
+        ? obj.userData.weight
+        : 10;
+    entry.baseMass = entry.isDynamic ? Math.max(0.01, weight * LBS_TO_KG) : 0;
+    const root = this.getRootEntry(entry);
+    if (root && root.body) this.rebuildGroupBody(root);
+  }
+
+  setEntryWeight(entry, value) {
+    if (!entry || !entry.obj) return;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return;
+    const obj = entry.obj;
+    obj.userData.weight = n;
+    if (entry.isDynamic) entry.baseMass = Math.max(0.01, n * LBS_TO_KG);
+    const root = this.getRootEntry(entry);
+    if (root && root.body) this.rebuildGroupBody(root);
+  }
+
+  setEntryHoldable(entry, enabled) {
+    if (!entry || !entry.obj) return;
+    if (['light', 'script'].includes(entry.obj.userData.type)) return;
+    entry.obj.userData.holdable = Boolean(enabled);
+    entry.holdable = Boolean(enabled);
+  }
+
+  setEntryScale(entry, x, y, z) {
+    if (!entry || !entry.obj) return;
+    const obj = entry.obj;
+    const nx = Number(x);
+    const ny = Number(y);
+    const nz = Number(z);
+    obj.scale.set(
+      Number.isFinite(nx) ? nx : obj.scale.x,
+      Number.isFinite(ny) ? ny : obj.scale.y,
+      Number.isFinite(nz) ? nz : obj.scale.z
+    );
+    if (obj.userData.type === 'barrier') updateBarrierUVs(obj);
+    this.updateObjectLook(obj);
+    const root = this.getRootEntry(entry);
+    if (root && root.body) this.rebuildGroupBody(root);
+  }
+
+  setEntryRotation(entry, xDeg, yDeg, zDeg) {
+    if (!entry || !entry.obj) return;
+    const obj = entry.obj;
+    const rx = Number(xDeg) || 0;
+    const ry = Number(yDeg) || 0;
+    const rz = Number(zDeg) || 0;
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(rx),
+        THREE.MathUtils.degToRad(ry),
+        THREE.MathUtils.degToRad(rz),
+        'XYZ'
+      )
+    );
+    obj.quaternion.copy(q);
+    const body = !entry.parent ? entry.body : null;
+    if (body) {
+      body.quaternion.set(q.x, q.y, q.z, q.w);
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+      if (typeof body.wakeUp === 'function') body.wakeUp();
+    }
+    obj.updateMatrixWorld(true);
+  }
+
+  setEntrySignText(entry, text) {
+    if (!entry || !entry.obj || entry.obj.userData.type !== 'sign') return;
+    const obj = entry.obj;
+    updateSignTexture(obj, String(text ?? ''), obj.userData.signColor, obj.userData.signFontSize);
+  }
+
+  setEntryFontSize(entry, value) {
+    if (!entry || !entry.obj || entry.obj.userData.type !== 'sign') return;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return;
+    const obj = entry.obj;
+    updateSignTexture(obj, obj.userData.signText, obj.userData.signColor, n);
+  }
+
+  setEntryTexture(entry, src, mode, tileSize) {
+    if (!entry || !entry.obj) return;
+    const obj = entry.obj;
+    if (['light', 'script', 'sign', 'barrier'].includes(obj.userData.type)) return;
+    const s = src == null ? '' : String(src).trim();
+    if (!s) {
+      this.clearEntryTexture(entry);
+      return;
+    }
+    const prev = obj.userData.texture || {};
+    const nextMode =
+      mode === 'tile' || mode === 'fit' || mode === 'stretch'
+        ? mode
+        : prev.mode || 'stretch';
+    const nextTile =
+      Number(tileSize) > 0
+        ? Number(tileSize)
+        : Number(prev.tileSize) > 0
+          ? Number(prev.tileSize)
+          : 1;
+    obj.userData.texture = { src: s, mode: nextMode, tileSize: nextTile };
+    if (obj.material && !Array.isArray(obj.material) && obj.material.color) {
+      obj.material.color.set('#ffffff');
+    }
+    this.updateObjectLook(obj);
+  }
+
+  setEntryTextureMode(entry, mode) {
+    if (!entry || !entry.obj) return;
+    const obj = entry.obj;
+    if (!obj.userData.texture || !obj.userData.texture.src) return;
+    if (!['stretch', 'tile', 'fit'].includes(mode)) return;
+    obj.userData.texture.mode = mode;
+    this.updateObjectLook(obj);
+  }
+
+  setEntryTileDistance(entry, value) {
+    if (!entry || !entry.obj) return;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return;
+    const obj = entry.obj;
+    if (!obj.userData.texture || !obj.userData.texture.src) return;
+    obj.userData.texture.tileSize = n;
+    this.updateObjectLook(obj);
+  }
+
+  clearEntryTexture(entry) {
+    if (!entry || !entry.obj) return;
+    entry.obj.userData.texture = null;
+    this.updateObjectLook(entry.obj);
+  }
+
+  attachEntry(childEntry, parentEntry) {
+    if (!childEntry || !parentEntry || !childEntry.obj || !parentEntry.obj) return;
+    if (childEntry === parentEntry) return;
+    if (['script', 'light'].includes(childEntry.obj.userData.type)) return;
+    let check = parentEntry;
+    while (check) {
+      if (check === childEntry) return;
+      check = check.parent;
+    }
+    const oldRoot = childEntry.parent ? this.getRootEntry(childEntry.parent) : null;
+    if (childEntry.parent) {
+      const siblings = childEntry.parent.children;
+      const idx = siblings.indexOf(childEntry);
+      if (idx >= 0) siblings.splice(idx, 1);
+    }
+    if (childEntry.body && this.world) {
+      this.world.removeBody(childEntry.body);
+      childEntry.body = null;
+    }
+    this.scene.updateMatrixWorld(true);
+    parentEntry.obj.attach(childEntry.obj);
+    childEntry.parent = parentEntry;
+    parentEntry.children.push(childEntry);
+    childEntry.obj.updateMatrixWorld(true);
+    if (oldRoot && oldRoot.body) this.rebuildGroupBody(oldRoot);
+    const newRoot = this.getRootEntry(parentEntry);
+    if (newRoot && newRoot.body) this.rebuildGroupBody(newRoot);
+  }
+
+  detachEntry(childEntry) {
+    if (!childEntry || !childEntry.parent || !childEntry.obj) return;
+    if (childEntry.obj.userData.type === 'script') return;
+    const oldParent = childEntry.parent;
+    const siblings = oldParent.children;
+    const idx = siblings.indexOf(childEntry);
+    if (idx >= 0) siblings.splice(idx, 1);
+    this.scene.updateMatrixWorld(true);
+    this.scene.attach(childEntry.obj);
+    childEntry.parent = null;
+    childEntry.obj.updateMatrixWorld(true);
+    if (this.world && !childEntry.body && childEntry.obj.userData.type !== 'light') {
+      const obj = childEntry.obj;
+      const body = new CANNON.Body({
+        mass: childEntry.baseMass || 0,
+        material: this.worldMaterial,
+        shape: this.buildCannonShape(obj),
+        position: new CANNON.Vec3(obj.position.x, obj.position.y, obj.position.z),
+        quaternion: new CANNON.Quaternion(
+          obj.quaternion.x,
+          obj.quaternion.y,
+          obj.quaternion.z,
+          obj.quaternion.w
+        ),
+        linearDamping: 0.05,
+        angularDamping: 0.1
+      });
+      this.world.addBody(body);
+      childEntry.body = body;
+    }
+    const oldRoot = this.getRootEntry(oldParent);
+    if (oldRoot && oldRoot.body) this.rebuildGroupBody(oldRoot);
+  }
+
+  spawnRuntimeObject(type, x = 0, y = 0, z = 0, extra = {}) {
+    if (!this.world) return null;
+    const allowed = ['box', 'cylinder', 'sphere', 'slope', 'triangle', 'barrier', 'sign', 'light'];
+    const objType = allowed.includes(type) ? type : 'box';
+    const px = Number(x) || 0;
+    const py = Number(y) || 0;
+    const pz = Number(z) || 0;
+    const id = generateObjectId();
+    const color =
+      typeof extra.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(extra.color)
+        ? extra.color
+        : '#b0b0b0';
+    const label = objType.charAt(0).toUpperCase() + objType.slice(1);
+    const data = {
+      id,
+      name: `${label} ${id.slice(-4)}`,
+      type: objType,
+      color,
+      physics: false,
+      weight: 10,
+      holdable: false,
+      material: 'smooth',
+      shininess: 0.5,
+      position: [px, py, pz],
+      quaternion: [0, 0, 0, 1],
+      scale: [1, 1, 1]
+    };
+    const obj = this.createObjectMesh(data, false);
+    this.scene.add(obj);
+    this.runtimeObjects.push(obj);
+    const entry = {
+      obj,
+      body: null,
+      isDynamic: false,
+      holdable: false,
+      baseMass: 0,
+      parent: null,
+      children: [],
+      originalScale: obj.scale.clone(),
+      remoteHeld: false,
+      remoteHeldOriginal: null
+    };
+    if (objType !== 'light') {
+      const body = new CANNON.Body({
+        mass: 0,
+        material: this.worldMaterial,
+        shape: this.buildCannonShape(obj),
+        position: new CANNON.Vec3(px, py, pz),
+        quaternion: new CANNON.Quaternion(0, 0, 0, 1),
+        linearDamping: 0.05,
+        angularDamping: 0.1
+      });
+      this.world.addBody(body);
+      entry.body = body;
+    }
+    this.physicsEntries.push(entry);
+    return entry;
+  }
+
+  getEntryPosition(entry) {
+    if (!entry || !entry.obj) return { x: 0, y: 0, z: 0 };
+    const body = !entry.parent ? entry.body : null;
+    const p = body ? body.position : entry.obj.position;
+    return { x: p.x, y: p.y, z: p.z };
+  }
+
+  setEntryPosition(entry, x, y, z) {
+    if (!entry || !entry.obj) return;
+    const nx = Number(x) || 0;
+    const ny = Number(y) || 0;
+    const nz = Number(z) || 0;
+    const body = !entry.parent ? entry.body : null;
+    if (body) {
+      body.position.set(nx, ny, nz);
+      body.velocity.set(0, 0, 0);
+      body.angularVelocity.set(0, 0, 0);
+      if (typeof body.wakeUp === 'function') body.wakeUp();
+    }
+    entry.obj.position.set(nx, ny, nz);
+    entry.obj.updateMatrixWorld(true);
+  }
+
+  moveEntry(entry, dx, dy, dz) {
+    if (!entry || !entry.obj) return;
+    const p = this.getEntryPosition(entry);
+    this.setEntryPosition(
+      entry,
+      p.x + (Number(dx) || 0),
+      p.y + (Number(dy) || 0),
+      p.z + (Number(dz) || 0)
+    );
+  }
+
+  turnEntry(entry, degrees) {
+    if (!entry || !entry.obj) return;
+    const rad = ((Number(degrees) || 0) * Math.PI) / 180;
+    if (!rad) return;
+    const body = !entry.parent ? entry.body : null;
+    if (body) {
+      const q = new CANNON.Quaternion();
+      q.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), rad);
+      const next = q.mult(body.quaternion);
+      body.quaternion.set(next.x, next.y, next.z, next.w);
+      if (typeof body.wakeUp === 'function') body.wakeUp();
+      entry.obj.quaternion.set(
+        body.quaternion.x,
+        body.quaternion.y,
+        body.quaternion.z,
+        body.quaternion.w
+      );
+    } else {
+      entry.obj.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), rad);
+    }
+    entry.obj.updateMatrixWorld(true);
+  }
+
+  getScriptEntries() {
+    return this.physicsEntries.filter(
+      (entry) => entry && entry.obj && entry.obj.userData.type === 'script'
+    );
+  }
+
+  pickScript(maxDistance = 9) {
+    const scripts = this.getScriptEntries().filter((entry) => entry.obj.visible);
+    if (!scripts.length) return null;
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    this.raycaster.far = maxDistance;
+    const hits = this.raycaster.intersectObjects(
+      scripts.map((entry) => entry.obj),
+      true
+    );
+    if (!hits.length) return null;
+    let hitObj = hits[0].object;
+    while (hitObj) {
+      const entry = scripts.find((e) => e.obj === hitObj);
+      if (entry) return entry;
+      hitObj = hitObj.parent;
+    }
+    return null;
+  }
+
+  triggerScriptClicked(hitEntry) {
+    if (this.scriptRuntime) this.scriptRuntime.triggerClicked(hitEntry || null);
+  }
+
+  handlePrimaryClick(maxDistance = 100) {
+    if (!this.isPlaying) return null;
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+    this.raycaster.far = maxDistance;
+    const roots = this.physicsEntries.filter(
+      (entry) =>
+        entry &&
+        entry.obj &&
+        !entry.parent &&
+        entry.obj.visible &&
+        entry.obj.userData.type !== 'script'
+    );
+    let hitEntry = null;
+    if (roots.length) {
+      const hits = this.raycaster.intersectObjects(roots.map((entry) => entry.obj), true);
+      if (hits.length) hitEntry = this.findEntryForMesh(hits[0].object);
+    }
+    if (this.scriptRuntime) this.scriptRuntime.triggerClicked(hitEntry);
+    return hitEntry;
+  }
+
+  reloadScript(obj) {
+    if (this.scriptRuntime) this.scriptRuntime.reloadScript(obj);
+  }
+
+  runAllScriptHats(obj) {
+    if (this.scriptRuntime) this.scriptRuntime.runAllHats(obj);
   }
 
   setPrompt(text, showHand) {
@@ -618,6 +1674,19 @@ export class GameEngine {
       mesh.userData.signCtx = ctx;
       mesh.userData.signTexture = tex;
       obj = mesh;
+    } else if (data.type === 'script') {
+      const { tex, canvas } = createScriptBillboardTexture(this.maxAniso);
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        alphaTest: 0.05,
+        depthWrite: false
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.userData.scriptTexture = tex;
+      sprite.userData.scriptCanvas = canvas;
+      sprite.visible = showEditorHelpers;
+      obj = sprite;
     } else {
       let geo;
       if (data.type === 'cylinder') geo = new THREE.CylinderGeometry(0.5, 0.5, 1, 20);
@@ -641,6 +1710,42 @@ export class GameEngine {
 
     obj.name = data.name;
     obj.userData.type = data.type;
+    obj.userData.id =
+      typeof data.id === 'string' && data.id.trim() ? data.id.trim() : generateObjectId();
+    if (data.type === 'script') {
+      const script = data.script && typeof data.script === 'object' ? data.script : {};
+      const compiled =
+        script.compiled && typeof script.compiled === 'object'
+          ? script.compiled
+          : { defs: '', hats: [] };
+      const mode = script.mode === 'js' || compiled.mode === 'js' ? 'js' : 'blocks';
+      const js =
+        typeof script.js === 'string'
+          ? script.js
+          : compiled.mode === 'js' && typeof compiled.js === 'string'
+            ? compiled.js
+            : '';
+      obj.userData.script = {
+        mode,
+        js,
+        blocks: script.blocks ?? null,
+        compiled
+      };
+    }
+    obj.userData.texture =
+      data.texture &&
+      typeof data.texture === 'object' &&
+      typeof data.texture.src === 'string' &&
+      data.texture.src
+        ? {
+            src: data.texture.src,
+            mode:
+              data.texture.mode === 'tile' || data.texture.mode === 'fit'
+                ? data.texture.mode
+                : 'stretch',
+            tileSize: Number(data.texture.tileSize) > 0 ? Number(data.texture.tileSize) : 1
+          }
+        : null;
     obj.userData.physics = Boolean(data.physics);
     obj.userData.weight = typeof data.weight === 'number' && data.weight > 0 ? data.weight : 10;
     obj.userData.holdable = Boolean(data.holdable);
@@ -665,8 +1770,8 @@ export class GameEngine {
     return obj;
   }
 
-  updateObjectLook(obj) {
-    if (!obj || obj.userData.type === 'light') return;
+    updateObjectLook(obj) {
+    if (!obj || obj.userData.type === 'light' || obj.userData.type === 'script') return;
     const mat = obj.material;
     if (!mat || Array.isArray(mat)) return;
 
@@ -675,37 +1780,148 @@ export class GameEngine {
     const materialName = obj.userData.material || 'smooth';
     const shininess = Math.min(1, Math.max(0, Number(obj.userData.shininess) || 0));
 
-    if (canUsePattern && materialName !== (obj.userData._appliedMaterial || 'smooth')) {
-      if (obj.userData._generatedMap) {
-        obj.userData._generatedMap.dispose();
-        obj.userData._generatedMap = null;
-      }
-      const base = this.materialTextures?.[materialName];
-      if (base) {
-        const tex = base.clone();
-        // World-space tiling: one tile per 1 unit for bricks and grass,
-        // one tile per stud spacing for dots. The shader maps by world
-        // position, so scale and object position always tile correctly.
-        const density = materialName === 'dots' ? 1 / STUD_SPACING : 1;
-        tex.repeat.set(density, density);
-        tex.offset.set(0, 0);
-        tex.needsUpdate = true;
-        if (!mat.userData.cbWorldTiling) {
-          mat.userData.cbWorldTiling = true;
-          enableWorldTiling(mat);
-        }
-        mat.map = tex;
-        obj.userData._generatedMap = tex;
+    if (canUsePattern) {
+      const hasTexture = Boolean(obj.userData.texture && obj.userData.texture.src);
+      if (hasTexture) {
+        this.applyObjectTexture(obj);
       } else {
-        mat.map = null;
+        this.clearObjectTexture(obj);
+        if (materialName !== (obj.userData._appliedMaterial || 'smooth')) {
+          if (obj.userData._generatedMap) {
+            obj.userData._generatedMap.dispose();
+            obj.userData._generatedMap = null;
+          }
+          const base = this.materialTextures?.[materialName];
+          if (base) {
+            const tex = base.clone();
+            // World-space tiling: one tile per 1 unit for bricks and grass,
+            // one tile per stud spacing for dots. The shader maps by world
+            // position, so scale and object position always tile correctly.
+            const density = materialName === 'dots' ? 1 / STUD_SPACING : 1;
+            tex.repeat.set(density, density);
+            tex.offset.set(0, 0);
+            tex.needsUpdate = true;
+            updateMaterialParams(mat, { worldTiling: 1, fit: 0 });
+            mat.map = tex;
+            obj.userData._generatedMap = tex;
+          } else {
+            updateMaterialParams(mat, { worldTiling: 0, fit: 0 });
+            mat.map = null;
+          }
+          mat.needsUpdate = true;
+          obj.userData._appliedMaterial = materialName;
+        }
       }
-      mat.needsUpdate = true;
-      obj.userData._appliedMaterial = materialName;
     }
 
     if ('roughness' in mat) mat.roughness = 1 - shininess;
     if ('envMapIntensity' in mat) mat.envMapIntensity = 0.35 + shininess * 1.65;
     if ('metalness' in mat) mat.metalness = 0.05 + shininess * 0.45;
+  }
+
+  clearObjectTexture(obj) {
+    const mat = obj.material;
+    if (!mat || Array.isArray(mat)) return;
+    const hadTextureState =
+      obj.userData._textureApplied ||
+      obj.userData._textureMap ||
+      obj.userData._textureSrc ||
+      obj.userData._appliedMaterial === '__texture__';
+    if (!hadTextureState) return;
+    if (obj.userData._textureMap) {
+      obj.userData._textureMap.dispose();
+      obj.userData._textureMap = null;
+    }
+    obj.userData._textureSrc = '';
+    obj.userData._textureToken = (obj.userData._textureToken || 0) + 1;
+    obj.userData._textureModeApplied = '';
+    obj.userData._textureApplied = false;
+    if (obj.userData._appliedMaterial === '__texture__' || mat.map) {
+      mat.map = null;
+      mat.needsUpdate = true;
+    }
+    obj.userData._appliedMaterial = null;
+  }
+
+  applyObjectTexture(obj) {
+    const mat = obj.material;
+    if (!mat || Array.isArray(mat)) return;
+    const data = obj.userData.texture;
+    if (!data || !data.src) return;
+    const src = String(data.src);
+    const mode = data.mode === 'tile' ? 'tile' : data.mode === 'fit' ? 'fit' : 'stretch';
+    const tileSize = Math.max(0.05, Number(data.tileSize) || 1);
+    const scale = [
+      Math.max(0.001, Math.abs(obj.scale.x)),
+      Math.max(0.001, Math.abs(obj.scale.y)),
+      Math.max(0.001, Math.abs(obj.scale.z))
+    ];
+
+    if (!obj.userData._textureMap || obj.userData._textureSrc !== src) {
+      if (obj.userData._textureSrc === src) return;
+      obj.userData._textureSrc = src;
+      const token = (obj.userData._textureToken || 0) + 1;
+      obj.userData._textureToken = token;
+      const loader = this.textureLoader || (this.textureLoader = new THREE.TextureLoader());
+      loader.load(
+        src,
+        (tex) => {
+          if (obj.userData._textureToken !== token) {
+            tex.dispose();
+            return;
+          }
+          if (obj.userData._textureMap) obj.userData._textureMap.dispose();
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = this.maxAniso;
+          tex.generateMipmaps = true;
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          obj.userData._textureMap = tex;
+          obj.userData._textureModeApplied = '';
+          if (obj.userData.texture && obj.userData.texture.src) {
+            this.applyObjectTexture(obj);
+          }
+        },
+        undefined,
+        (err) => {
+          console.warn('Could not load texture:', err);
+        }
+      );
+      return;
+    }
+
+    const tex = obj.userData._textureMap;
+    if (!tex) return;
+    const modeKey = `${mode}|${tileSize}`;
+    if (obj.userData._textureModeApplied !== modeKey) {
+      obj.userData._textureModeApplied = modeKey;
+      if (mode === 'tile') {
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(1 / tileSize, 1 / tileSize);
+        tex.offset.set(0, 0);
+      } else {
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.repeat.set(1, 1);
+        tex.offset.set(0, 0);
+      }
+      tex.needsUpdate = true;
+    }
+    const img = tex.image;
+    const aspect = img && img.width && img.height ? img.width / img.height : 1;
+    updateMaterialParams(mat, {
+      worldTiling: mode === 'tile' ? 1 : 0,
+      fit: mode === 'fit' ? 1 : 0,
+      aspect,
+      scale
+    });
+    if (mat.map !== tex) {
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+    obj.userData._textureApplied = true;
+    obj.userData._appliedMaterial = '__texture__';
   }
 
   buildCannonShape(obj, scaleOverride = null) {
@@ -746,8 +1962,10 @@ export class GameEngine {
     this.runtimeObjects.forEach((obj) => {
       this.scene.remove(obj);
       if (obj.userData.signTexture) obj.userData.signTexture.dispose();
+      if (obj.userData.scriptTexture) obj.userData.scriptTexture.dispose();
+      if (obj.userData._textureMap) obj.userData._textureMap.dispose();
       obj.traverse((child) => {
-        if (child.geometry) child.geometry.dispose();
+        if (child.geometry && !child.isSprite) child.geometry.dispose();
         if (child.material) {
           if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
           else child.material.dispose();
@@ -797,16 +2015,15 @@ export class GameEngine {
     sceneDataList.forEach((data, i) => {
       const obj = this.createObjectMesh(data, false);
       this.runtimeObjects.push(obj);
-      if (data.type === 'light') return;
 
-      const isDynamic = Boolean(data.physics);
+      const isDynamic = data.type === 'light' ? false : Boolean(data.physics);
       const weightLbs = typeof data.weight === 'number' && data.weight > 0 ? data.weight : 10;
       const massKg = isDynamic ? Math.max(0.01, weightLbs * LBS_TO_KG) : 0;
       const entry = {
         obj,
         body: null,
         isDynamic,
-        holdable: Boolean(data.holdable),
+        holdable: data.type === 'light' ? false : Boolean(data.holdable),
         baseMass: massKg,
         parent: null,
         children: [],
@@ -833,27 +2050,31 @@ export class GameEngine {
       }
       this.scene.add(entry.obj);
       const o = entry.obj;
-      const body = new CANNON.Body({
-        mass: entry.baseMass,
-        material: this.worldMaterial,
-        shape: this.buildCannonShape(o),
-        position: new CANNON.Vec3(o.position.x, o.position.y, o.position.z),
-        quaternion: new CANNON.Quaternion(
-          o.quaternion.x,
-          o.quaternion.y,
-          o.quaternion.z,
-          o.quaternion.w
-        ),
-        linearDamping: 0.05,
-        angularDamping: 0.1
-      });
-      this.world.addBody(body);
-      entry.body = body;
+      if (o.userData.type !== 'script' && o.userData.type !== 'light') {
+        const body = new CANNON.Body({
+          mass: entry.baseMass,
+          material: this.worldMaterial,
+          shape: this.buildCannonShape(o),
+          position: new CANNON.Vec3(o.position.x, o.position.y, o.position.z),
+          quaternion: new CANNON.Quaternion(
+            o.quaternion.x,
+            o.quaternion.y,
+            o.quaternion.z,
+            o.quaternion.w
+          ),
+          linearDamping: 0.05,
+          angularDamping: 0.1
+        });
+        this.world.addBody(body);
+        entry.body = body;
+      }
       rootEntries.push(entry);
     });
     rootEntries.forEach((entry) => {
       if (entry.children.length) this.rebuildGroupBody(entry);
     });
+
+    this.scriptRuntime = new ScriptRuntime(this, this.physicsEntries);
 
     this.playerBody = new CANNON.Body({
       mass: 6,
@@ -909,9 +2130,24 @@ export class GameEngine {
   stopPlaytest() {
     this.isPlaying = false;
     this.keysPressed.clear();
+    if (this._sayTimer) {
+      clearTimeout(this._sayTimer);
+      this._sayTimer = null;
+    }
+    this._clearSayBubble();
+    this.onSay?.(null);
     this.hoveredEntry = null;
     this.heldEntry = null;
     this.heldOriginalScale = null;
+    if (this._sayTimer) {
+      clearTimeout(this._sayTimer);
+      this._sayTimer = null;
+    }
+    this.onSay?.(null);
+    if (this.scriptRuntime) {
+      this.scriptRuntime.stop();
+      this.scriptRuntime = null;
+    }
     if (this.heldRemotePlayerId) {
       const id = this.heldRemotePlayerId;
       this.heldRemotePlayerId = null;
@@ -985,6 +2221,7 @@ export class GameEngine {
     let mass = rootEntry.baseMass || 0;
     rootEntry.children.forEach((child) => {
       const o = child.obj;
+      if (o.userData.type === 'script' || o.userData.type === 'light') return;
       const scaled = new THREE.Vector3(
         o.scale.x * rootScale.x,
         o.scale.y * rootScale.y,
@@ -1040,6 +2277,7 @@ export class GameEngine {
     if (Array.isArray(es.s) && es.s.length >= 3) {
       entry.obj.scale.set(es.s[0], es.s[1], es.s[2]);
       if (entry.obj.userData.type === 'barrier') updateBarrierUVs(entry.obj);
+      this.updateObjectLook(entry.obj);
     }
     const b = entry.body;
     b.position.set(px, py, pz);
@@ -1466,6 +2704,7 @@ export class GameEngine {
     this.camera.updateMatrixWorld();
 
     this.updateHoverAndHold();
+    this._updateSayBubblePosition();
   }
 
   render() {

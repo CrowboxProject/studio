@@ -480,6 +480,15 @@
       width: 100%;
     }
 
+    .server-actions {
+      display: flex;
+      gap: 5px;
+    }
+
+    .server-actions button {
+      flex: 1;
+    }
+
     .my-games-list {
       display: flex;
       flex-direction: column;
@@ -505,6 +514,8 @@
     }
 
     .my-game-row span {
+      flex: 1;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -749,6 +760,119 @@
       white-space: nowrap;
       mix-blend-mode: difference;
     }
+
+    #say-bubble {
+      position: absolute;
+      left: 50%;
+      bottom: 14%;
+      transform: translateX(-50%);
+      display: none;
+      max-width: 72%;
+      padding: 8px 14px;
+      background: #ffffff;
+      color: #000000;
+      border: 2px solid #888888;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: 700;
+      text-align: center;
+      white-space: pre-wrap;
+      pointer-events: none;
+    }
+
+    #blockly-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20000;
+      display: none;
+      flex-direction: column;
+      background: #f2f2f2;
+    }
+
+    #blockly-overlay.open {
+      display: flex;
+    }
+
+    .blockly-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #e8e8e8;
+      border-bottom: 2px solid #888888;
+      flex-shrink: 0;
+    }
+
+    #blockly-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #222222;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #blockly-status {
+      font-size: 12px;
+      color: #444444;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #blockly-div {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+    }
+
+    .mode-btn {
+      padding: 4px 10px;
+      border: 1px solid #888888;
+      border-radius: 4px;
+      background: #f2f2f2;
+      color: #222222;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .mode-btn.active {
+      background: #4c97ff;
+      border-color: #2f6fd0;
+      color: #ffffff;
+    }
+
+    #blockly-overlay.js-mode #blockly-div {
+      display: none;
+    }
+
+    #js-pane {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      padding: 10px;
+      gap: 8px;
+      box-sizing: border-box;
+    }
+
+    #blockly-overlay.js-mode #js-pane {
+      display: flex;
+    }
+
+    #js-code {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+      border: 1px solid #888888;
+      border-radius: 4px;
+      overflow: hidden;
+    }
   </style>
 </head>
 <body>
@@ -759,7 +883,6 @@
     <nav class="titlebar-nav">
       <a href="./home.html" class="titlebar-btn">Home</a>
       <a href="./index.html" class="titlebar-btn active">Studio</a>
-      <button type="button" class="titlebar-btn" id="btn-publish-game" disabled>Upload</button>
     </nav>
     <div class="spacer"></div>
     <span id="studio-auth-status" class="user-badge">Not logged in</span>
@@ -797,7 +920,10 @@
 
         <div class="section-label">My Games</div>
         <div class="server-panel">
-          <button type="button" id="btn-my-games" disabled>Refresh My Games</button>
+          <div class="server-actions">
+            <button type="button" id="btn-publish-game" disabled>Upload Game</button>
+            <button type="button" id="btn-my-games" disabled>Refresh My Games</button>
+          </div>
           <div id="my-games-list" class="my-games-list">
             <span class="server-empty">Login or add a user to upload and load your games.</span>
           </div>
@@ -811,6 +937,7 @@
           <button data-spawn="slope">+ Slope (Right Triangle)</button>
           <button data-spawn="triangle">+ Triangle (Equilateral)</button>
           <button data-spawn="sign">+ Sign</button>
+          <button data-spawn="script">+ Script &lt;/&gt;</button>
           <button data-spawn="barrier">+ Barrier</button>
           <button data-spawn="light">+ Light</button>
         </div>
@@ -862,6 +989,7 @@
           <div id="crosshair-dot"></div>
           <img id="hand-icon" src="../asset/hand.svg" alt="" />
           <span id="pickup-prompt">E to pickup</span>
+          <div id="say-bubble"></div>
         </div>
       </div>
       <div id="bottom-toolbar">
@@ -909,6 +1037,23 @@
         <button type="submit" class="dialog-btn primary" id="auth-submit">Login</button>
         <button type="button" class="dialog-link" id="auth-switch">Need an account? Register</button>
       </form>
+    </div>
+  </div>
+
+  <div id="blockly-overlay">
+    <div class="blockly-header">
+      <span id="blockly-title">Script</span>
+      <span id="blockly-status"></span>
+      <div class="spacer"></div>
+      <button type="button" id="btn-mode-blocks" class="mode-btn active">Blocks</button>
+      <button type="button" id="btn-mode-js" class="mode-btn">JavaScript</button>
+      <button type="button" id="btn-blockly-run">Run</button>
+      <button type="button" id="btn-blockly-save">Save</button>
+      <button type="button" id="btn-blockly-close">Close</button>
+    </div>
+    <div id="blockly-div"></div>
+    <div id="js-pane">
+      <div id="js-code"></div>
     </div>
   </div>
 

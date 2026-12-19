@@ -39,6 +39,7 @@ const hudEl = document.getElementById('hud');
 const dot = document.getElementById('crosshair-dot');
 const hand = document.getElementById('hand-icon');
 const prompt = document.getElementById('pickup-prompt');
+const sayBubble = document.getElementById('say-bubble');
 
 hand.src = handSrc;
 
@@ -148,6 +149,15 @@ function ensureEngine(scene) {
     },
     skyboxConfig
   );
+  engine.onSay = (text) => {
+    if (!sayBubble) return;
+    if (text) {
+      sayBubble.textContent = text;
+      sayBubble.style.display = 'block';
+    } else {
+      sayBubble.style.display = 'none';
+    }
+  };
   mp = new RoomMultiplayer(engine, (s) => {
     statusEl.textContent = s;
   });
@@ -164,7 +174,9 @@ function ensureEngine(scene) {
   });
 
   engine.renderer.domElement.addEventListener('pointerdown', () => {
-    if (started) requestLock();
+    if (!started) return;
+    engine.handlePrimaryClick();
+    requestLock();
   });
   window.addEventListener('mousemove', (e) => {
     if (started) engine.handleMouseMove(e.movementX, e.movementY);
@@ -172,6 +184,7 @@ function ensureEngine(scene) {
   window.addEventListener('keydown', (e) => {
     if (!started || document.activeElement === roomInput) return;
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+    if (!e.repeat) engine.notifyScriptKey(e.code);
     if (e.code === 'KeyE' && !e.repeat) {
       engine.toggleHold();
       return;
@@ -208,6 +221,7 @@ function startGame() {
   started = true;
   menuEl.hidden = true;
   hudEl.style.display = 'block';
+  engine.startScripts();
   requestLock();
 }
 
